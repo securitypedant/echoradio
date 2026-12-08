@@ -42,6 +42,7 @@
           <li class="nav-item"><a class="nav-link {% if request.endpoint == 'home' %}active{% endif %}" href="{{ url_for('home') }}">Streams</a></li>
           {% if is_admin %}
           <li class="nav-item"><a class="nav-link {% if request.endpoint == 'settings' %}active{% endif %}" href="{{ url_for('settings') }}">Settings</a></li>
+          <li class="nav-item"><a class="nav-link {% if request.endpoint == 'system_page' %}active{% endif %}" href="{{ url_for('system_page') }}">System</a></li>
           {% endif %}
           <li class="nav-item"><a class="nav-link {% if request.endpoint == 'about' %}active{% endif %}" href="{{ url_for('about') }}">About</a></li>
           {% if admin_enabled %}

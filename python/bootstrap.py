@@ -5,11 +5,10 @@ Standard library plus the ``mods`` package (no Flask app needed).
 """
 from __future__ import annotations
 
-import glob
 import os
 import sys
 
-from mods import icecast, streams
+from mods import engine, icecast, streams
 from mods.config import Config, load_server_config, read_secret_key
 
 def log(msg: str) -> None:
@@ -39,15 +38,13 @@ def ensure_icecast_config(server_cfg: dict) -> None:
 
 def refresh_streams(server_cfg: dict) -> None:
     for meta in streams.all_streams():
-        # Fast only: scripts and supervisor programs. Fallback sets and legacy conversion run in
-        # the background (maintenance.py) once the services are up.
+        # Fast only: metadata and shared-recording links. Fallback sets and legacy conversion run
+        # in the background (maintenance.py) once the services are up.
         streams.materialize(meta, server_cfg, fallback=False, log=log)
-    # Drop supervisor programs for streams that no longer exist.
-    known = {m["stub"] for m in streams.all_streams()}
-    for conf in glob.glob(os.path.join(Config.SUPERVISOR_CONF_ROOT, "*.conf")):
-        stub = os.path.splitext(os.path.basename(conf))[0]
-        if stub not in known:
-            os.remove(conf)
+    # One liquidsoap process for all streams (2.2.0); per-stream programs from older versions go.
+    engine.remove_legacy_files(log=log)
+    engine.write_script(server_cfg)
+    engine.write_supervisor_conf()
 
 
 def main() -> int:

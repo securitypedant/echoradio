@@ -11,9 +11,9 @@
   <div class="d-flex gap-2 flex-wrap">
     <a class="btn btn-primary" hx-boost="true" hx-target="body" hx-swap="innerHTML show:window:top" href="{{ url_for('player', stub=s.stub, autoplay=1) }}"><i class="bi bi-play-fill me-1"></i>Listen</a>
     <a class="btn btn-outline-secondary" href="{{ url_for('stream_edit', stub=s.stub) }}"><i class="bi bi-pencil me-1"></i>Edit</a>
-    <form method="post" action="{{ url_for('stream_stop' if s.process_state == 'RUNNING' else 'stream_start', stub=s.stub) }}" class="d-inline">
+    <form method="post" action="{{ url_for('stream_stop' if s.enabled else 'stream_start', stub=s.stub) }}" class="d-inline">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button class="btn btn-outline-secondary" type="submit"><i class="bi bi-{{ 'stop' if s.process_state == 'RUNNING' else 'play' }}-circle me-1"></i>{{ 'Stop' if s.process_state == 'RUNNING' else 'Start' }}</button>
+      <button class="btn btn-outline-secondary" type="submit"><i class="bi bi-{{ 'stop' if s.enabled else 'play' }}-circle me-1"></i>{{ 'Stop' if s.enabled else 'Start' }}</button>
     </form>
     <button type="button" class="btn btn-outline-danger confirm-action" data-action="{{ url_for('stream_reset', stub=s.stub) }}" data-title="Clear recordings" data-body="Delete everything recorded for “{{ s.name }}” and start the buffer again?" data-button="Clear recordings"><i class="bi bi-eraser me-1"></i>Clear</button>
     <button type="button" class="btn btn-outline-danger confirm-action" data-action="{{ url_for('stream_delete', stub=s.stub) }}" data-title="Delete stream" data-body="Delete “{{ s.name }}” and all of its recordings?" data-button="Delete"><i class="bi bi-trash me-1"></i>Delete</button>
@@ -48,7 +48,7 @@
 </div>
 
 <div class="small text-body-secondary mt-3">
-  Share: <code>{{ urls.mp3 }}</code> (MP3, for speakers and car apps) · <code>{{ urls.hls }}</code> (HLS)
+  Share: {% if urls.mp3 %}<code>{{ urls.mp3 }}</code> (MP3, for speakers and car apps) · {% endif %}<code>{{ urls.hls }}</code> (HLS){% if not urls.mp3 %} · MP3 stream switched off{% endif %}
 </div>
 {% endblock %}
 {% block scripts %}

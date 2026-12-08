@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import time
 from collections import deque
 from zoneinfo import available_timezones
@@ -12,13 +11,13 @@ from zoneinfo import available_timezones
 from flask import (Response, abort, current_app, flash, redirect, render_template, request, send_file,
                    session, url_for)
 
-from mods import backups, disk, guide, health, icecast, state, streams, supervisor
+from mods import backups, disk, engine, guide, health, icecast, state, streams, supervisor
 from mods.auth import auth_required, hash_password, is_admin
 from mods.config import Config, load_server_config, save_server_config, SERVER_DEFAULTS, TUNABLE_BOUNDS, LIQUIDSOAP_TUNABLES, clamp_tunable
 from mods.logger import logger
 from mods.utils import export_config_zip, grouped_timezones, import_config_zip, stream_urls
 
-SERVER_LOGS = ("echoradio.log", "web.log", "maintenance.log", "icecast.log", "nginx.log", "supervisord.log",
+SERVER_LOGS = ("echoradio.log", "liquidsoap.log", "web.log", "maintenance.log", "icecast.log", "nginx.log", "supervisord.log",
                "icecast-access.log", "icecast-error.log")
 
 
@@ -30,8 +29,8 @@ def first_use_redirect():
     """Send everything to the setup page until the server has been configured once."""
     if not first_use():
         return None
-    allowed = {"settings", "static", "healthz", "login", "about", "manifest", "service_worker",
-               "fallback_preview", "api_delay"}
+    allowed = {"settings", "static", "healthz", "stream_healthz", "api_title", "login", "about", "manifest",
+               "service_worker", "fallback_preview", "api_delay"}
     if request.endpoint in allowed or request.path.startswith("/hls/"):
         return None
     return redirect(url_for("settings"))
@@ -53,8 +52,7 @@ def _wants_fragment() -> bool:
 def home():
     states = state.all_states()
     return render_template("home.html", streams=states, disk=state.disk_status(),
-                           urls={s["stub"]: stream_urls(s) for s in states},
-                           max_streams=int(current_app.config.get("ICECAST_MAX_SOURCES") or 5))
+                           urls={s["stub"]: stream_urls(s) for s in states})
 
 
 def stream_card(stub: str):
@@ -91,14 +89,12 @@ def stream_detail_panel(stub: str):
 
 @auth_required
 def stream_log(stub: str):
-    _meta_or_404(stub)
     try:
         lines = max(10, min(int(request.args.get("lines", 200)), 2000))
     except ValueError:
         lines = 200
-    path = os.path.join(streams.stream_dir(stub), "liquidsoap.log")
-    text = _tail(path, lines)
-    return Response(text, mimetype="text/plain")
+    meta = _meta_or_404(stub)
+    return Response(engine.stream_log(meta["stub"], lines), mimetype="text/plain")
 
 
 def _tail(path: str, lines: int) -> str:
@@ -110,16 +106,15 @@ def _tail(path: str, lines: int) -> str:
 
 
 def _log_catalog() -> list[dict]:
-    """All viewable logs: server logs plus one liquidsoap log per stream."""
+    """All viewable logs: server logs plus each stream's share of the liquidsoap log."""
     items = []
     for name in SERVER_LOGS:
         path = os.path.join(Config.LOGS_ROOT, name)
         if os.path.exists(path):
             items.append({"id": name, "label": name, "group": "Server", "path": path})
     for meta in streams.all_streams():
-        path = os.path.join(streams.stream_dir(meta["stub"]), "liquidsoap.log")
         items.append({"id": f"stream-{meta['stub']}.log", "label": f"{meta['name']} (liquidsoap)",
-                      "group": "Streams", "path": path})
+                      "group": "Streams", "path": None, "stub": meta["stub"]})
     for name, label in (("player.log", "Player sessions (playlists + uploaded client logs)"),
                         ("segments.log", "Segment downloads (nginx)")):
         path = os.path.join(Config.LOGS_ROOT, name)
@@ -128,10 +123,10 @@ def _log_catalog() -> list[dict]:
     return items
 
 
-def _log_path(name: str) -> str | None:
+def _log_item(name: str) -> dict | None:
     for item in _log_catalog():
         if item["id"] == name:
-            return item["path"]
+            return item
     return None
 
 
@@ -143,15 +138,21 @@ def logs_page():
 
 
 @auth_required
+def system_page():
+    return render_template("system.html")
+
+
+@auth_required
 def server_log(name: str):
-    path = _log_path(name)
-    if path is None:
+    item = _log_item(name)
+    if item is None:
         abort(404)
     try:
         lines = max(50, min(int(request.args.get("lines", 1000)), 20000))
     except ValueError:
         lines = 1000
-    return Response(_tail(path, lines), mimetype="text/plain", headers={"Cache-Control": "no-store"})
+    text = engine.stream_log(item["stub"], lines) if item.get("stub") else _tail(item["path"], lines)
+    return Response(text, mimetype="text/plain", headers={"Cache-Control": "no-store"})
 
 
 # ------------------------------------------------------------ stream forms
@@ -167,6 +168,19 @@ def _parse_stream_form(form, exclude_stub: str | None = None) -> tuple[dict, lis
     target_tz = form.get("target_tz") or ""
     backup = form.get("backup_track") or "birdsong"
     bitrate = form.get("bitrate") or Config.DEFAULT_BITRATE
+    record_from = (form.get("record_from") or "").strip()
+    if record_from:
+        leader = streams.load_metadata(record_from) if streams.STUB_RE.match(record_from) else None
+        if leader is None or streams.is_shared(leader) or record_from == exclude_stub:
+            errors.append("Choose a stream that records for itself to share its recording.")
+            record_from = ""
+        elif exclude_stub and streams.followers_of(exclude_stub):
+            errors.append("Other streams share this stream's recording, so it has to keep recording.")
+            record_from = ""
+        else:
+            # The recording's properties come from the stream that records it.
+            url, source_tz = leader["url"], leader["source_timezone"]
+            bitrate, recording_mode = leader["bitrate"], leader["recording_mode"]
     zones = available_timezones()
     if not name or not streams.make_stub(name).strip():
         errors.append("Give the stream a name.")
@@ -191,7 +205,8 @@ def _parse_stream_form(form, exclude_stub: str | None = None) -> tuple[dict, lis
         errors.append("Unknown recording mode.")
     fields = {"name": name, "url": url, "description": description, "source_timezone": source_tz,
               "target_timezone": target_tz, "backup_track": backup, "bitrate": bitrate, "artwork_url": artwork,
-              "recording_mode": recording_mode}
+              "recording_mode": recording_mode, "record_from": record_from,
+              "mp3_relay": form.get("mp3_relay") == "1"}
     if mount:
         fields["mount"] = mount
     return (fields, errors)
@@ -229,6 +244,9 @@ def _form_context(**extra) -> dict:
            "bitrates": streams.BITRATES, "guide": {"provider": "none", "service": "", "manual": []},
            "guide_providers": guide.PROVIDER_LABELS, "guide_help": guide.SERVICE_HELP}
     ctx.update(extra)
+    own = (ctx.get("stream") or {}).get("stub")
+    ctx["recorders"] = streams.recording_streams(exclude=own)
+    ctx["has_followers"] = bool(own and streams.followers_of(own))
     return ctx
 
 
@@ -236,9 +254,6 @@ def _form_context(**extra) -> dict:
 def stream_new():
     if request.method == "POST":
         fields, errors = _parse_stream_form(request.form)
-        max_streams = int(current_app.config.get("ICECAST_MAX_SOURCES") or 5)
-        if len(streams.all_streams()) >= max_streams:
-            errors.append(f"Maximum number of streams reached ({max_streams}). Raise it in Settings.")
         if errors:
             for e in errors:
                 flash(e, "danger")
@@ -249,18 +264,14 @@ def stream_new():
         if fields["mount"] != stub and streams.mount_taken(fields["mount"]):
             flash(f"The URL name “{fields['mount']}” is already in use.", "danger")
             return render_template("stream_form.html", **_form_context(stream=fields, mode="new"))
-        meta = {**fields, "stub": stub, "status": "STOPPED", "created_at": time.time()}
+        meta = {**fields, "stub": stub, "status": "RUNNING", "created_at": time.time()}
         logger.info("Creating stream %s (%s)", fields["name"], stub)
         meta = streams.materialize(meta, current_app.config["SERVER_CONFIG"], log=logger.info)
         guide.save_settings(stub, _parse_guide_form(request.form, fields["url"]))
-        supervisor.reread_update()
         backups.snapshot(f"add-{stub}")
-        res = supervisor.control("start", stub)
-        if res["status"] == "success":
-            streams.update_metadata(stub, status="RUNNING")
-            flash(f"Stream “{meta['name']}” created and recording. Playback runs {state.delay_info(meta)['delay_text']} behind the station.", "success")
-        else:
-            flash(f"Stream created but could not start: {res.get('message')}", "warning")
+        engine.apply(log=logger.info)
+        flash(f"Stream “{meta['name']}” created; it starts recording in a few seconds. Playback runs "
+              f"{state.delay_info(meta)['delay_text']} behind the station.", "success")
         return redirect(url_for("home"))
     return render_template("stream_form.html", **_form_context(stream={}, mode="new"))
 
@@ -277,20 +288,29 @@ def stream_edit(stub: str):
                 flash(e, "danger")
             return render_template("stream_form.html", **_form_context(stream={**meta, **fields}, mode="edit",
                                                                           guide=_parse_guide_form(request.form, fields["url"])))
-        was_running = supervisor.process_info(stub).get("statename") == "RUNNING"
-        if was_running:
-            supervisor.control("stop", stub)
         bitrate_changed = fields["bitrate"] != meta.get("bitrate")
+        recording_switched = fields.get("record_from", "") != meta.get("record_from", "")
         meta.update(fields)
         if bitrate_changed:
             streams.rebuild_fallback_sets(meta, log=logger.info)
+        if recording_switched:
+            # A different set of files: start the timeline afresh (its old base points elsewhere).
+            try:
+                os.remove(os.path.join(streams.stream_dir(stub), "hls_index.json"))
+            except OSError:
+                pass
+            state.forget_index(stub)
         logger.info("Updating stream %s", stub)
         meta = streams.materialize(meta, current_app.config["SERVER_CONFIG"], log=logger.info)
+        # Streams sharing this recording follow its source, timezone and format.
+        for f in streams.followers_of(stub):
+            follower_bitrate_changed = f.get("bitrate") != meta["bitrate"]
+            f = streams.materialize(f, current_app.config["SERVER_CONFIG"], fallback=False, log=logger.info)
+            if follower_bitrate_changed:
+                streams.rebuild_fallback_sets(f, log=logger.info)
         guide.save_settings(stub, _parse_guide_form(request.form, fields["url"]))
-        supervisor.reread_update()
         backups.snapshot(f"edit-{stub}")
-        if was_running:
-            supervisor.control("start", stub)
+        engine.apply(log=logger.info)
         flash(f"Stream “{meta['name']}” updated.", "success")
         return redirect(url_for("home"))
     return render_template("stream_form.html", **_form_context(stream=meta, mode="edit", guide=guide.load_settings(stub)))
@@ -299,11 +319,16 @@ def stream_edit(stub: str):
 @auth_required
 def stream_delete(stub: str):
     meta = _meta_or_404(stub)
+    users = streams.followers_of(meta["stub"])
+    if users:
+        flash(f"“{meta['name']}” can't be deleted while {', '.join(m['name'] for m in users)} "
+              "share its recording. Delete those first, or switch one of them to record for itself.", "danger")
+        return redirect(url_for("home"))
     logger.info("Deleting stream %s", stub)
     backups.snapshot(f"before-delete-{stub}")
-    supervisor.control("stop", stub)
-    streams.remove_supervisor_conf(stub)
-    supervisor.reread_update()
+    # Take it out of liquidsoap before its files go.
+    streams.update_metadata(stub, status="STOPPED")
+    engine.sync(log=logger.info)
     streams.delete_stream_files(stub)
     state.forget_index(stub)
     flash(f"Stream “{meta['name']}” deleted.", "success")
@@ -313,33 +338,43 @@ def stream_delete(stub: str):
 @auth_required
 def stream_reset(stub: str):
     meta = _meta_or_404(stub)
+    if streams.is_shared(meta):
+        leader = streams.load_metadata(meta["record_from"]) or {"name": meta["record_from"]}
+        flash(f"“{meta['name']}” plays the recording of “{leader['name']}”; clear it there.", "warning")
+        return redirect(url_for("home"))
     logger.info("Resetting recordings for %s", stub)
-    was_running = supervisor.process_info(stub).get("statename") == "RUNNING"
-    supervisor.control("stop", stub)
     sdir = streams.stream_dir(stub)
-    shutil.rmtree(os.path.join(sdir, "hls"), ignore_errors=True)
-    for f in ("hls_index.json", "liquidsoap.log"):
+    # Delete the finished segments only: liquidsoap (which runs every stream) keeps writing the
+    # current one into a temporary file in this directory, so the directory itself must stay.
+    hdir = os.path.join(sdir, "hls")
+    os.makedirs(hdir, exist_ok=True)
+    for name in os.listdir(hdir):
+        if name.endswith(".ts"):
+            try:
+                os.remove(os.path.join(hdir, name))
+            except OSError:
+                pass
+    for f in ("hls_index.json",):
         try:
             os.remove(os.path.join(sdir, f))
         except OSError:
             pass
-    os.makedirs(os.path.join(sdir, "hls"), exist_ok=True)
     state.forget_index(stub)
-    if was_running:
-        supervisor.control("start", stub)
+    for f in streams.followers_of(stub):
+        try:
+            os.remove(os.path.join(streams.stream_dir(f["stub"]), "hls_index.json"))
+        except OSError:
+            pass
+        state.forget_index(f["stub"])
     flash(f"Recordings for “{meta['name']}” were cleared.", "success")
     return redirect(url_for("home"))
 
 
 def _control(stub: str, action: str):
     meta = _meta_or_404(stub)
-    res = supervisor.control(action, stub)
-    if res["status"] == "success":
-        streams.update_metadata(stub, status="RUNNING" if action == "start" else "STOPPED")
-    elif not _wants_fragment():
-        flash(f"Could not {action} stream: {res.get('message')}", "danger")
+    streams.update_metadata(meta["stub"], status="RUNNING" if action == "start" else "STOPPED")
+    engine.apply(log=logger.info)
     if _wants_fragment():
-        time.sleep(0.3)  # let supervisord report the new state
         return stream_card(stub)
     return redirect(url_for("home"))
 
@@ -379,7 +414,6 @@ def settings():
                 errors.append("Icecast passwords cannot contain < > & \" or '.")
             new[key] = val
         try:
-            new["icecast_max_sources"] = max(1, min(int(form.get("icecast_max_sources") or 5), 50))
             new["dvr_hours"] = max(1, min(int(form.get("dvr_hours") or 4), 24))
             new["retention_hours"] = max(new["dvr_hours"] + 25, min(int(form.get("retention_hours") or 30), 168))
         except ValueError:
@@ -414,13 +448,10 @@ def settings():
             supervisor.control("restart", "icecast")
         liq_changed = any(new[k] != cfg.get(k) for k in LIQUIDSOAP_TUNABLES)
         if new["icecast_source_password"] != cfg.get("icecast_source_password") or liq_changed:
-            for meta in streams.all_streams():
-                streams.write_stream_script(meta, new)
-                if supervisor.process_info(meta["stub"]).get("statename") == "RUNNING":
-                    supervisor.control("restart", meta["stub"])
+            engine.restart(log=logger.info)
         Config.apply_server_config(current_app)
         if liq_changed:
-            flash("Buffer settings changed: running streams were restarted to apply them.", "warning")
+            flash("Buffer settings changed: the streams restart in a moment to apply them.", "warning")
         if new["player_debug"] and not cfg.get("player_debug"):
             logger.info("Player diagnostics switched on")
         if not new["enable_admin"]:
@@ -438,8 +469,9 @@ def settings():
 def _disk_summary(cfg: dict) -> dict:
     info = state.disk_status()
     all_meta = streams.all_streams()
-    used_by_recordings = sum(state.index_for(m).disk_bytes() for m in all_meta)
-    projected = disk.projected_bytes(all_meta, int(cfg.get("retention_hours") or 30))
+    recorders = [m for m in all_meta if not streams.is_shared(m)]  # shared recordings count once
+    used_by_recordings = sum(state.index_for(m).disk_bytes() for m in recorders)
+    projected = disk.projected_bytes(recorders, int(cfg.get("retention_hours") or 30))
     return {**info, "recordings": used_by_recordings, "projected": projected, "human": disk.human,
             "streams": len(all_meta)}
 
@@ -458,10 +490,10 @@ def settings_restore(name: str):
         meta = streams.load_metadata(stub)
         if meta:
             streams.materialize(meta, cfg, log=logger.info)
-    supervisor.reread_update()
     Config.apply_server_config(current_app)
+    engine.restart(log=logger.info)
     logger.info("Restored backup %s (%d streams)", name, len(stubs))
-    flash(f"Restored backup {name} ({len(stubs)} streams). Running streams keep playing; restart any you changed.", "success")
+    flash(f"Restored backup {name} ({len(stubs)} streams). The streams restart in a moment.", "success")
     return redirect(url_for("settings"))
 
 
@@ -489,12 +521,8 @@ def settings_import():
         meta = streams.load_metadata(stub)
         if meta:
             streams.materialize(meta, cfg, log=logger.info)
-    supervisor.reread_update()
-    for stub in imported:
-        meta = streams.load_metadata(stub)
-        if meta and meta.get("status") == "RUNNING":
-            supervisor.control("start", stub)
     Config.apply_server_config(current_app)
+    engine.restart(log=logger.info)
     backups.snapshot("import")
     logger.info("Configuration imported (%d streams)", len(imported))
     flash(f"Configuration imported ({len(imported)} streams).", "success")

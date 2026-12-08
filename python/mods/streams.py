@@ -14,7 +14,7 @@ import subprocess
 import time
 from string import Template
 
-from mods.config import Config, load_server_config
+from mods.config import Config
 
 USER_AGENT = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
@@ -75,6 +75,9 @@ def normalize_metadata(meta: dict) -> dict:
     meta.setdefault("description", "")
     if not MOUNT_RE.match(str(meta.get("mount") or "")):
         meta["mount"] = meta["stub"]
+    meta["mp3_relay"] = bool(meta.get("mp3_relay", True))
+    rf = str(meta.get("record_from") or "")
+    meta["record_from"] = rf if STUB_RE.match(rf) and rf != meta.get("stub") else ""
     if meta.get("recording_mode") not in ("aac", "copy"):
         meta["recording_mode"] = "aac"
     art = str(meta.get("artwork_url") or "").strip()
@@ -104,6 +107,7 @@ def save_metadata(stub: str, meta: dict) -> None:
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(meta, fh, indent=2)
     os.replace(tmp, metadata_path(stub))
+    _invalidate()
 
 
 def update_metadata(stub: str, **fields) -> dict | None:
@@ -138,7 +142,28 @@ def mount_taken(mount: str, exclude_stub: str | None = None) -> bool:
     return False
 
 
+_ALL_TTL = 2.0
+_all_cache: tuple[float, list[dict]] | None = None
+
+
+def _invalidate() -> None:
+    global _all_cache
+    _all_cache = None
+
+
 def all_streams() -> list[dict]:
+    """Every stream's metadata, in card order. Cached for two seconds (status cards and the shared
+    recording lookups call this per stream); saving or deleting a stream clears the cache."""
+    global _all_cache
+    now = time.monotonic()
+    if _all_cache is not None and now - _all_cache[0] < _ALL_TTL:
+        return [dict(m) for m in _all_cache[1]]
+    out = _scan_streams()
+    _all_cache = (now, out)
+    return [dict(m) for m in out]
+
+
+def _scan_streams() -> list[dict]:
     out = []
     try:
         names = sorted(os.listdir(Config.STREAMS_ROOT))
@@ -183,41 +208,60 @@ def _liq_str(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"').replace("#{", "#\\{")
 
 
-def backup_source_definition(kind: str, copy_mode: bool = False) -> str:
+def backup_source_definition(kind: str, copy_mode: bool = False, sid: str = "") -> str:
+    """The relay's safety-net source. ``copy_mode`` also covers streams without a PCM "live"
+    source of their own (shared recording, or no recorder in this section)."""
     fb = Config.FALLBACK_AUDIO_ROOT
+    bid = f"{sid}_backup" if sid else "backup"
     if kind == "live" and copy_mode:
         # In copy mode the recorded "live" source is encoded packets, which cannot feed the PCM relay
         # chain; the playlist already fills gaps with live audio, so the relay just needs a safety net.
-        return 'backup = blank(id="backup")'
+        return f'backup = blank(id="{bid}")'
     if kind == "birdsong":
-        return f'backup = mksafe(playlist(id="backup", mode="normal", reload_mode="never", "{fb}/birdsong"))'
+        return f'backup = mksafe(playlist(id="{bid}", mode="normal", reload_mode="never", "{fb}/birdsong"))'
     if kind == "voice":
-        return f'backup = mksafe(playlist(id="backup", mode="normal", reload_mode="never", "{fb}/voices"))'
+        return f'backup = mksafe(playlist(id="{bid}", mode="normal", reload_mode="never", "{fb}/voices"))'
     if kind == "live":
         return "backup = mksafe(live)"
-    return 'backup = blank(id="backup")'
+    return f'backup = blank(id="{bid}")'
 
 
-def render_stream_script(meta: dict, server_cfg: dict | None = None) -> str:
-    server_cfg = server_cfg or load_server_config(Config.SERVER_CONFIG_FILE)
+def records(meta: dict) -> bool:
+    """Whether this stream runs its own recorder (it records for itself and is switched on)."""
+    return meta.get("status") == "RUNNING" and not is_shared(meta)
+
+
+def relays(meta: dict) -> bool:
+    """Whether this stream runs an MP3 relay (switched on, MP3 stream enabled)."""
+    return meta.get("status") == "RUNNING" and bool(meta.get("mp3_relay", True))
+
+
+def render_section(meta: dict, server_cfg: dict) -> str:
+    """This stream's part of the liquidsoap script ("" when it needs nothing from liquidsoap)."""
     stub = meta["stub"]
-    return _render("stream.liq", {
+    rec, rel = records(meta), relays(meta)
+    if not rec and not rel:
+        return ""
+    mapping = {
+        "sid": stub,
         "stream_name": _liq_str(meta["name"]),
         "stream_description": _liq_str(meta.get("description") or ""),
         "stream_input": _liq_str(meta["url"]),
         "stream_mount": meta.get("mount") or stub,
         "user_agent": _liq_str(USER_AGENT),
-        "bitrate": meta.get("bitrate", Config.DEFAULT_BITRATE),
         "record_encoder": ('%ffmpeg(format="mpegts", %audio.copy)' if meta.get("recording_mode") == "copy"
                            else '%ffmpeg(format="mpegts", %audio(codec="aac", b="' + meta.get("bitrate", Config.DEFAULT_BITRATE) + '", ar=44100, channels=2))'),
-        "copy_mode": "true" if meta.get("recording_mode") == "copy" else "false",
+        "record_bandwidth": _bandwidth(meta.get("bitrate", Config.DEFAULT_BITRATE)),
         "hls_dir": os.path.join(stream_dir(stub), "hls"),
         "relay_playlist_url": f"{Config.RELAY_BASE_URL}/hls/{stub}/relay.m3u8",
         "title_url": f"{Config.WEB_PRIVATE_URL}/api/streams/{stub}/title",
         "events_log": os.path.join(stream_dir(stub), "events.log"),
         "stream_url": _liq_str(f"{(server_cfg.get('public_base_url') or '').rstrip('/')}/player/{meta.get('mount') or stub}"
                                if server_cfg.get("public_base_url") else ""),
-        "backup_source": backup_source_definition(meta.get("backup_track", "birdsong"), meta.get("recording_mode") == "copy"),
+        # Without a PCM "live" source in this section (copy mode, or a shared recording) the
+        # "live" backup falls back to silence; the playlist already fills long gaps with live audio.
+        "backup_source": backup_source_definition(meta.get("backup_track", "birdsong"),
+                                                  meta.get("recording_mode") == "copy" or not rec, sid=stub),
         "icecast_host": Config.ICECAST_PRIVATE_HOST,
         "icecast_port": Config.ICECAST_PRIVATE_PORT,
         "icecast_source_password": _liq_str(server_cfg["icecast_source_password"]),
@@ -226,7 +270,30 @@ def render_stream_script(meta: dict, server_cfg: dict | None = None) -> str:
         "source_timeout": _liq_float(server_cfg.get("source_timeout_seconds", 20)),
         "relay_buffer": _liq_float(server_cfg.get("relay_buffer_seconds", 4)),
         "relay_buffer_max": _liq_float(server_cfg.get("relay_buffer_max_seconds", 20)),
-    })
+    }
+    parts = [_render("recorder.liq", mapping)] if rec else []
+    if rel:
+        parts.append(_render("relay.liq", mapping))
+    what = " + ".join(w for w, on in (("recorder", rec), ("MP3 relay", rel)) if on)
+    title = meta["name"].replace("\n", " ")
+    return (f"# --- {title} ({stub}): {what}\n"
+            f"def stream_{stub}() =\n" + "\n".join(parts) + "\n  ()\nend\n"
+            f"stream_{stub}()\n")
+
+
+def render_script(all_meta: list[dict], server_cfg: dict) -> str:
+    """The whole liquidsoap script: header plus one section per stream that needs one."""
+    sections = [sec for sec in (render_section(m, server_cfg) for m in all_meta) if sec]
+    failed_dir = os.path.join(Config.DATA_ROOT, "liquidsoap", "failed")
+    return _render("engine.liq", {"failed_dir": failed_dir}) + "\n" + "\n".join(sections)
+
+
+def _bandwidth(bitrate: str) -> int:
+    """Bits per second for an "128k" style bitrate (HLS BANDWIDTH; copy mode cannot infer it)."""
+    try:
+        return int(str(bitrate).rstrip("k")) * 1000
+    except ValueError:
+        return 128000
 
 
 def _liq_float(value) -> str:
@@ -238,53 +305,92 @@ def _liq_float(value) -> str:
     return f"{v:.1f}"
 
 
-def write_stream_script(meta: dict, server_cfg: dict | None = None) -> str:
-    path = os.path.join(stream_dir(meta["stub"]), "stream.liq")
-    os.makedirs(os.path.join(stream_dir(meta["stub"]), "hls"), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(render_stream_script(meta, server_cfg))
-    return path
+# ------------------------------------------------------- shared recordings
+# A stream can use another stream's recording instead of recording the same station again (the
+# same station played back in several time zones). Its hls/ directory and events.log are then
+# symlinks to the recording stream's, so everything that reads segments works unchanged, while its
+# timeline state, fallback sets, markers and guide stay its own. It never prunes or clears the files.
+SHARED_FILES = ("hls", "events.log")
+RECORDING_FIELDS = ("url", "source_timezone", "recording_mode", "bitrate")
 
 
-def supervisor_conf_path(stub: str) -> str:
-    return os.path.join(Config.SUPERVISOR_CONF_ROOT, f"{stub}.conf")
+def is_shared(meta: dict) -> bool:
+    return bool(meta.get("record_from"))
 
 
-def write_supervisor_conf(meta: dict) -> str:
-    stub = meta["stub"]
-    sdir = stream_dir(stub)
-    conf = f"""[program:{stub}]
-command={Config.LIQUIDSOAP_BIN} {sdir}/stream.liq
-directory={sdir}
-autostart=false
-autorestart=true
-startsecs=5
-stopwaitsecs=20
-killasgroup=true
-stopasgroup=true
-stdout_logfile={sdir}/liquidsoap.log
-stdout_logfile_maxbytes=5MB
-stdout_logfile_backups=3
-redirect_stderr=true
-environment=TZ="UTC",HOME="/home/streamer"
-"""
-    os.makedirs(Config.SUPERVISOR_CONF_ROOT, exist_ok=True)
-    path = supervisor_conf_path(stub)
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(conf)
-    return path
+def recorder_stub(meta: dict) -> str:
+    """Stub of the stream whose recording this stream plays (itself unless shared)."""
+    return meta.get("record_from") or meta["stub"]
 
 
-def remove_supervisor_conf(stub: str) -> bool:
-    try:
-        os.remove(supervisor_conf_path(stub))
-        return True
-    except FileNotFoundError:
-        return False
+def followers_of(stub: str) -> list[dict]:
+    return [m for m in all_streams() if m.get("record_from") == stub]
+
+
+def recording_streams(exclude: str | None = None) -> list[dict]:
+    """Streams that record for themselves (candidates to share a recording from)."""
+    return [m for m in all_streams() if not is_shared(m) and m["stub"] != exclude]
+
+
+def resolve_shared(meta: dict) -> dict:
+    """Validate ``record_from`` and copy the recording's properties from the recording stream.
+
+    An unknown or itself-shared recording stream (no chains) turns the stream back into one that
+    records for itself."""
+    rf = meta.get("record_from")
+    if not rf:
+        return meta
+    leader = load_metadata(rf)
+    if leader is None or is_shared(leader) or rf == meta["stub"]:
+        meta["record_from"] = ""
+        return meta
+    for k in RECORDING_FIELDS:
+        meta[k] = leader.get(k)
+    return meta
+
+
+def _replace_with_link(path: str, target: str, attempts: int = 5) -> None:
+    """Make ``path`` a symlink to ``target``. An existing directory (the stream's own recordings,
+    replaced by the shared ones) is moved aside atomically and deleted; a recorder that is still
+    running may recreate it in between, hence the retries."""
+    for _ in range(attempts):
+        if os.path.isdir(path) and not os.path.islink(path):
+            aside = f"{path}.old-{time.time_ns()}"
+            os.rename(path, aside)
+            shutil.rmtree(aside, ignore_errors=True)
+        try:
+            os.symlink(target, path)
+            return
+        except FileExistsError:
+            time.sleep(0.2)
+    raise OSError(f"could not replace {path} with a link to {target}")
+
+
+def link_recording(meta: dict) -> None:
+    """Point hls/ and events.log at the recording stream's (shared) or make them real (own)."""
+    sdir = stream_dir(meta["stub"])
+    os.makedirs(sdir, exist_ok=True)
+    rf = meta.get("record_from")
+    for name in SHARED_FILES:
+        path = os.path.join(sdir, name)
+        target = os.path.join("..", rf, name) if rf else None
+        if os.path.islink(path):
+            if target and os.readlink(path) == target:
+                continue
+            os.unlink(path)
+        elif target and os.path.exists(path) and not os.path.isdir(path):
+            os.remove(path)
+        if target:
+            if name == "hls":
+                os.makedirs(os.path.join(stream_dir(rf), "hls"), exist_ok=True)
+            _replace_with_link(path, target)
+    if not rf:
+        os.makedirs(os.path.join(sdir, "hls"), exist_ok=True)
 
 
 def delete_stream_files(stub: str) -> None:
-    shutil.rmtree(stream_dir(stub), ignore_errors=True)
+    shutil.rmtree(stream_dir(stub), ignore_errors=True)   # does not follow the shared-recording symlinks
+    _invalidate()
 
 
 # ---------------------------------------------------------- fallback sets
@@ -359,11 +465,11 @@ def rebuild_fallback_sets(meta: dict, log=None) -> None:
 
 # --------------------------------------------------------------- creation
 def materialize(meta: dict, server_cfg: dict | None = None, fallback: bool = True, log=None) -> dict:
-    """Write metadata, script, supervisor program and (optionally) fallback sets for a stream."""
-    meta = normalize_metadata(meta)
+    """Write metadata, the shared-recording links and (optionally) fallback sets for a stream.
+    The liquidsoap script covers all streams: see mods/engine.py."""
+    meta = resolve_shared(normalize_metadata(meta))
     save_metadata(meta["stub"], meta)
-    write_stream_script(meta, server_cfg)
-    write_supervisor_conf(meta)
+    link_recording(meta)
     if fallback:
         ensure_fallback_sets(meta, log=log)
     return meta

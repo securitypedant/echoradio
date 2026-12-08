@@ -8,8 +8,8 @@ from zoneinfo import available_timezones
 from flask import abort, current_app, jsonify, request
 
 import delay as delay_mod
-from mods import playerlog, state, streams, supervisor
-from mods.auth import auth_required
+from mods import icecast, playerlog, state, streams, supervisor
+from mods.auth import auth_required, is_admin
 from mods.utils import stream_urls
 
 
@@ -104,6 +104,33 @@ def healthz():
                     "disk_free": d.get("free"), "disk_low": d.get("low")}), (200 if ok else 503)
 
 
+def stream_healthz(name: str):
+    """Per-stream health for monitors: 200 when recording and relaying, 503 otherwise."""
+    meta = streams.resolve(name)
+    if meta is None:
+        abort(404)
+    r = state.stream_resources(meta, supervisor.all_process_info(), icecast.fetch_stats())
+    keys = ("stub", "mount", "ok", "enabled", "process", "recording", "last_segment_age", "mp3_relay",
+            "relay_connected", "problems", "error")
+    return jsonify({k: r[k] for k in keys}), (200 if r["ok"] else 503)
+
+
+@auth_required
+def api_stats():
+    """Resource statistics: container totals with 24 h history, per-stream health and usage, web timings."""
+    from mods import sysstats
+    sysinfo = sysstats.system_stats()
+    services = {name: sysstats.program_stats(name) for name in sysstats.SERVICES}
+    return jsonify({"version": _version(), "system": sysinfo,
+                    "services": services, "streams": state.all_resources(),
+                    "disk": state.disk_status()})
+
+
+def _version() -> str:
+    from mods import VERSION
+    return VERSION
+
+
 def api_health(stub: str):
     from mods import health
     meta = streams.resolve(stub)
@@ -131,12 +158,16 @@ def api_title(stub: str):
 
 # ------------------------------------------------------------------ markers
 def api_markers(stub: str):
+    """Shared markers: everyone can read them; adding one needs an admin (issue #29). Listeners
+    who are not logged in keep their own markers in their browser instead (player.js)."""
     from mods import markers
     meta = streams.resolve(stub)
     if meta is None:
         abort(404)
     if request.method == "GET":
         return jsonify(markers.load(meta["stub"]))
+    if not is_admin():
+        abort(401)
     data = request.get_json(silent=True) or {}
     try:
         aired_at = float(data.get("aired_at"))
@@ -146,6 +177,7 @@ def api_markers(stub: str):
     return jsonify(item), 201
 
 
+@auth_required
 def api_marker_delete(stub: str, marker_id: str):
     from mods import markers
     meta = streams.resolve(stub)

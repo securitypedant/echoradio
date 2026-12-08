@@ -240,3 +240,59 @@
   provider.addEventListener('change', sync);
   sync(); render();
 })();
+
+/* Shared recording: lock the recording's fields to the chosen stream, and suggest sharing when the
+   URL is one that another stream already records. */
+(function () {
+  'use strict';
+  const sel = document.getElementById('record_from');
+  if (!sel || sel.disabled) return;
+  const url = document.getElementById('stream_url');
+  const testBtn = document.getElementById('testUrl');
+  const src = document.getElementById('source_tz');
+  const bitrate = document.getElementById('bitrate');
+  const mode = document.getElementById('recording_mode');
+  const help = document.getElementById('recordFromHelp');
+  const defaultHelp = help.innerHTML;
+  const own = { url: url.value, tz: src.value, bitrate: bitrate.value, mode: mode.value };
+  const isNew = location.pathname.endsWith('/new');
+
+  function apply() {
+    const opt = sel.selectedOptions[0];
+    const shared = !!sel.value;
+    if (shared) {
+      url.value = opt.dataset.url;
+      if (src.tomselect) { src.tomselect.setValue(opt.dataset.tz); src.tomselect.disable(); }
+      bitrate.value = opt.dataset.bitrate;
+      mode.value = opt.dataset.mode;
+      bitrate.dispatchEvent(new Event('change'));
+      help.innerHTML = 'Plays the recording of “' + opt.dataset.name.replace(/[<>&]/g, '') + '”: station, timezone and quality follow that stream. Only the MP3 relay for this timezone runs for this one.';
+    } else {
+      if (src.tomselect) src.tomselect.enable();
+      help.innerHTML = defaultHelp;
+    }
+    [url, testBtn, bitrate, mode].forEach((el) => { el.disabled = shared; });
+  }
+
+  function suggest() {
+    if (sel.value || !isNew) return;
+    const v = url.value.trim();
+    const match = Array.from(sel.options).find((o) => o.dataset.url && o.dataset.url === v);
+    if (match) {
+      sel.value = match.value;
+      apply();
+      if (window.showToast) showToast('“' + match.dataset.name + '” already records this station, so this stream will share its recording. Choose “Record this station” to record it again.', 'info');
+    }
+  }
+
+  sel.addEventListener('change', () => {
+    if (!sel.value) { url.value = own.url; bitrate.value = own.bitrate; mode.value = own.mode; if (src.tomselect && own.tz) src.tomselect.setValue(own.tz); }
+    apply();
+  });
+  url.addEventListener('change', suggest);
+  url.addEventListener('input', suggest);
+  // The station browser sets the URL directly; check after it closes.
+  const modal = document.getElementById('directoryModal');
+  if (modal) modal.addEventListener('hidden.bs.modal', suggest);
+  apply();
+})();

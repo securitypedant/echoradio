@@ -220,3 +220,28 @@ def test_recorder_restart_is_a_discontinuity(tmp_path):
     assert [e.discontinuity for e in entries[1:]] == [False] * 4 + [True] + [False] * 4
     assert entries[5].disc_seq == entries[4].disc_seq + 1
     assert entries[5].start == start + 53  # re-anchored to the stamp, not smoothed
+
+
+def test_callers_with_different_edges_share_one_build(tmp_path):
+    start = ORIGIN + 3600
+    segs = continuous(start, 50) + continuous(start + 600, 30)  # hole in the middle
+    sdir = make_stream(tmp_path, segs)
+    idx = hls.SegmentIndex(sdir, ORIGIN)
+    relay = hls.live_window(idx, "silence", start + 700, "", count=6)
+    built = idx._built_key
+    card = hls.live_window(idx, "silence", start + 660, "", count=6)
+    assert idx._built_key is built  # the shorter edge reused the relay's build
+    fresh = hls.SegmentIndex(sdir, ORIGIN)
+    assert card == hls.live_window(fresh, "silence", start + 660, "", count=6)
+    assert relay == hls.live_window(hls.SegmentIndex(sdir, ORIGIN), "silence", start + 700, "", count=6)
+
+
+def test_new_segment_is_seen_despite_scan_gating(tmp_path):
+    start = ORIGIN + 3600
+    sdir = make_stream(tmp_path, continuous(start, 10))
+    idx = hls.SegmentIndex(sdir, ORIGIN, refresh_interval=0.0)
+    assert idx.newest_start() == start + 90
+    time.sleep(0.01)
+    touch(os.path.join(sdir, "hls", f"{int((start + 100) * 1000)}_10000_11.ts"))
+    assert idx.newest_start() == start + 100
+    assert idx.entries_between("silence", start + 100, start + 110)[0].kind == "rec"

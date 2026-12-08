@@ -311,3 +311,25 @@ main.container { flex: 1 0 auto; }
 
 /* Timeline hint doubles as the rewound indicator */
 #tlHint.is-rewound-hint { color: var(--er-accent); font-weight: 600; }
+
+/* System page */
+.stat-label { font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--bs-secondary-color); }
+.stat-value { font-size: 1.6rem; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.stat-value small { font-size: .85rem; font-weight: 400; color: var(--bs-secondary-color); }
+.stat-sub { font-size: .8rem; color: var(--bs-secondary-color); }
+.sys-chart { position: relative; margin-top: .5rem; }
+.sys-chart svg { display: block; overflow: visible; }
+.sys-chart .grid { stroke: var(--bs-border-color); stroke-width: 1; opacity: .6; }
+.sys-chart .axis { font-size: 11px; fill: var(--bs-secondary-color); font-variant-numeric: tabular-nums; }
+.sys-chart .gap { stroke: var(--er-card); stroke-width: 2; }
+.sys-chart .ref { stroke: var(--bs-body-color); stroke-width: 1; stroke-dasharray: 4 4; opacity: .55; }
+.sys-chart .cross { stroke: var(--bs-body-color); stroke-width: 1; opacity: .4; pointer-events: none; }
+.chart-tip { position: absolute; top: 4px; pointer-events: none; background: var(--bs-body-bg); border: 1px solid var(--bs-border-color); border-radius: .4rem; padding: .35rem .55rem; font-size: .78rem; box-shadow: 0 4px 14px rgba(0,0,0,.12); white-space: nowrap; z-index: 2; }
+.chart-legend { display: flex; gap: .9rem; font-size: .8rem; color: var(--bs-secondary-color); }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: .35rem; vertical-align: -1px; }
+.sys-table { font-variant-numeric: tabular-nums; }
+.sys-table th[data-sort] { cursor: pointer; user-select: none; white-space: nowrap; }
+.sys-table th.sorted[data-dir="asc"]::after { content: " ▲"; font-size: .7em; }
+.sys-table th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: .7em; }
+.sys-table td svg { display: block; }
+.sys-table .badge { display: inline-block; max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }

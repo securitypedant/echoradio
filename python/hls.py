@@ -35,6 +35,7 @@ from typing import Iterable
 SEGMENT_SECONDS = 10.0
 GAP_MIN_SECONDS = 5.0          # a hole shorter than this is left as a PDT jump, not filled
 LIVE_MIN_GAP_SECONDS = 120.0   # "live stream" backup only covers holes at least this long; shorter get silence
+BUILD_MARGIN_SECONDS = 300.0  # timeline built this far past the requested edge, so callers share it
 TARGET_DURATION = 11           # EXT-X-TARGETDURATION (integer, >= every declared duration)
 FALLBACK_KINDS = ("birdsong", "voice", "silence", "live")
 
@@ -126,8 +127,10 @@ class SegmentIndex:
 
     STATE_FILE = "hls_index.json"
 
-    def __init__(self, stream_dir: str, timeline_origin: float, refresh_interval: float = 2.0):
+    def __init__(self, stream_dir: str, timeline_origin: float, refresh_interval: float = 2.0,
+                 owns_files: bool = True):
         self.stream_dir = stream_dir
+        self.owns_files = owns_files  # False when the segments belong to another stream's recording
         self.hls_dir = os.path.join(stream_dir, "hls")
         self.fallback_root = os.path.join(stream_dir, "fallback")
         self.timeline_origin = float(timeline_origin)
@@ -140,6 +143,11 @@ class SegmentIndex:
         self._fallbacks: dict[str, FallbackSet] = {}
         self._base = self._load_base()
         self._built_key: tuple | None = None
+        self._built_until = 0.0
+        self._dir_mtime: int | None = None
+        self._last_full_scan = 0.0
+        self._newest: float | None = None          # newest segment start on disk (from the last scan)
+        self._disk: tuple[float, int] | None = None  # (monotonic time, bytes) cache for disk_bytes()
 
     # ------------------------------------------------------------------ state
     @property
@@ -186,8 +194,10 @@ class SegmentIndex:
                         found.append((int(m.group("start")) / 1000.0, int(m.group("pos")),
                                       int(m.group("dur")) / 1000.0, de.name))
         except FileNotFoundError:
+            self._newest = None
             return []
         found.sort()
+        self._newest = found[-1][0] if found else None
         base_time = self._base["time"]
         segments: list[Segment] = []
         prev: Segment | None = None
@@ -210,14 +220,26 @@ class SegmentIndex:
                 segments.append(seg)
         return segments
 
+    FULL_SCAN_SECONDS = 60.0
+
     def refresh(self, force: bool = False) -> None:
+        """Rescan the segment directory at most every ``refresh_interval`` seconds, and only when
+        its mtime changed (new or deleted files) or a minute has passed."""
         with self._lock:
             now = time.monotonic()
             if not force and now - self._last_refresh < self.refresh_interval:
                 return
-            self.segments = self.scan()
             self._last_refresh = now
-            self._built_key = None
+            try:
+                mtime = os.stat(self.hls_dir).st_mtime_ns  # read before scanning: a change mid-scan rescans
+            except OSError:
+                mtime = None
+            if (not force and mtime is not None and mtime == self._dir_mtime
+                    and now - self._last_full_scan < self.FULL_SCAN_SECONDS):
+                return
+            self.segments = self.scan()
+            self._dir_mtime = mtime
+            self._last_full_scan = now
 
     def fallback(self, kind: str) -> FallbackSet | None:
         fs = self._fallbacks.get(kind)
@@ -252,10 +274,15 @@ class SegmentIndex:
         which advances continuously and is stable across reloads.
         """
         live_mode = kind == "live" and live_shift is not None
+        # One build serves every caller until the segments change: the relay, the web player and the
+        # status cards ask with different edges, and keying on the edge made them evict each other's
+        # build (a full pass over the retention window on nearly every request). A build that reaches
+        # past the requested edge gives the same entries before it; callers cut with bisect.
         key = (len(self.segments), self.segments[-1].name if self.segments else None, kind,
-               math.floor(until / SEGMENT_SECONDS), round(live_shift or 0.0))
-        if key == self._built_key:
+               round(live_shift or 0.0), self._base["time"])
+        if key == self._built_key and until <= self._built_until:
             return
+        until += BUILD_MARGIN_SECONDS
         fillers = self._fillers(kind)
         base = self._base
         entries: list[Entry] = []
@@ -333,6 +360,7 @@ class SegmentIndex:
         self._entries = entries
         self._entry_starts = [e.start for e in entries]
         self._built_key = key
+        self._built_until = until
 
     def entries_between(self, kind: str, t_from: float, t_to: float,
                         live_shift: float | None = None) -> list[Entry]:
@@ -370,19 +398,21 @@ class SegmentIndex:
         return [min(1.0, c / bucket_seconds) for c in covered]
 
     def newest_start(self) -> float | None:
-        """Start time of the newest segment file on disk (including the one being written)."""
-        try:
-            with os.scandir(self.hls_dir) as it:
-                starts = [int(m.group("start")) / 1000.0 for de in it if (m := _SEGMENT_RE.match(de.name))]
-        except FileNotFoundError:
-            return None
-        return max(starts) if starts else None
+        """Start time of the newest segment file on disk, from the (2 s cached) directory scan."""
+        self.refresh()
+        return self._newest
 
     def oldest_start(self) -> float | None:
         self.refresh()
         return self.segments[0].start if self.segments else None
 
+    DISK_CACHE_SECONDS = 60.0
+
     def disk_bytes(self) -> int:
+        """Bytes used by recorded segments (stat of every file, so cached for a minute)."""
+        now = time.monotonic()
+        if self._disk and now - self._disk[0] < self.DISK_CACHE_SECONDS:
+            return self._disk[1]
         total = 0
         try:
             with os.scandir(self.hls_dir) as it:
@@ -391,6 +421,7 @@ class SegmentIndex:
                         total += de.stat().st_size
         except FileNotFoundError:
             pass
+        self._disk = (now, total)
         return total
 
     # ---------------------------------------------------------------- pruning
@@ -403,7 +434,7 @@ class SegmentIndex:
             keep_from = next((e for e in self._entries if e.end >= before), None)
             cutoff_start = keep_from.start if keep_from else before
             for seg in self.segments:
-                if seg.start < cutoff_start and seg.end < before:
+                if self.owns_files and seg.start < cutoff_start and seg.end < before:
                     removed += self._unlink(seg.name)
             if keep_from is not None and keep_from.start > self._base["time"]:
                 self._base = {"time": keep_from.start, "seq": keep_from.seq,
@@ -416,6 +447,7 @@ class SegmentIndex:
                               "disc": last.disc_seq, "first_disc": True}
                 self._save_base()
             self._last_refresh = 0.0
+            self._dir_mtime = None   # the base may have moved without any file changing
             self._built_key = None
         return removed
 

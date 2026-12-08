@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import delay as delay_mod
 import hls
-from mods import disk, guide, health, icecast, markers, songlog, streams, supervisor
+from mods import disk, engine, guide, health, icecast, markers, songlog, streams, supervisor
 from mods.config import Config
 from mods.logger import logger
 
@@ -40,10 +40,12 @@ def hls_listeners(stub: str) -> int:
 
 def index_for(meta: dict) -> hls.SegmentIndex:
     stub = meta["stub"]
+    owns = not streams.is_shared(meta)
     with _indexes_lock:
         idx = _indexes.get(stub)
-        if idx is None:
-            idx = hls.SegmentIndex(streams.stream_dir(stub), meta["timeline_origin"])
+        if idx is None or idx.owns_files != owns:
+            # A stream sharing another's recording reads the same files but never deletes them.
+            idx = hls.SegmentIndex(streams.stream_dir(stub), meta["timeline_origin"], owns_files=owns)
             _indexes[stub] = idx
         return idx
 
@@ -106,19 +108,28 @@ def stream_state(meta: dict, now: datetime | None = None, stats: dict | None = N
     now_ts = now.timestamp()
     stub = meta["stub"]
     idx = index_for(meta)
-    proc = (procs or {}).get(stub) if procs is not None else supervisor.process_info(stub)
-    proc = proc or {"statename": "UNKNOWN"}
+    proc = engine.stream_process(meta, procs)
     running = proc.get("statename") == "RUNNING"
     newest = idx.newest_start()
     recording = newest is not None and (now_ts - newest) < RECORDING_FRESH_SECONDS
-    if not running:
+    pstate = proc.get("statename")
+    if pstate == "STOPPED" and meta.get("status") != "RUNNING":
         status, status_text = "stopped", "Stopped"
-    elif recording:
+    elif running and recording:
         status, status_text = "recording", "Recording"
-    elif proc.get("statename") == "STARTING":
+    elif pstate in ("STARTING", "BACKOFF") or (not running and engine.pending()):
         status, status_text = "starting", "Starting"
+    elif not running:
+        status, status_text = "source_down", "Liquidsoap not running"
     else:
         status, status_text = "source_down", "Source unavailable"
+    shared_from = None
+    if streams.is_shared(meta):
+        leader = streams.load_metadata(meta["record_from"]) or {"stub": meta["record_from"], "name": meta["record_from"]}
+        shared_from = {"stub": leader["stub"], "name": leader["name"]}
+        if running and not recording and leader.get("status") != "RUNNING":
+            status_text = f"Recording off on “{leader['name']}”"
+    shared_by = [m["name"] for m in streams.followers_of(stub)] if not shared_from else []
     info = delay_info(meta, now)
     instant = info["source_instant"]
     kind = meta.get("backup_track", "birdsong")
@@ -145,8 +156,9 @@ def stream_state(meta: dict, now: datetime | None = None, stats: dict | None = N
         **meta,
         "status": status,
         "status_text": status_text,
-        "process_state": proc.get("statename", "UNKNOWN"),
-        "uptime": supervisor.uptime_text(proc) if running else "",
+        "process_state": proc.get("statename", "UNKNOWN"),   # liquidsoap's (all streams share it)
+        "enabled": meta.get("status") == "RUNNING",          # the stream's own on/off switch
+        "uptime": supervisor.uptime_text(proc) if running and not proc.get("idle") else "",
         "recording": recording,
         "newest_segment_age": (now_ts - newest) if newest is not None else None,
         "playing_kind": playing_kind,          # "rec", "fill" or None
@@ -159,6 +171,8 @@ def stream_state(meta: dict, now: datetime | None = None, stats: dict | None = N
         "listeners_hls": hls_listeners(stub),
         "listeners": mount.get("listeners", 0) + hls_listeners(stub),
         "backup_label": backup_label,
+        "shared_from": shared_from,            # {"stub", "name"} of the stream whose recording this plays
+        "shared_by": shared_by,                # names of streams playing this stream's recording
         "fill_label": fill_label,
         **info,
     }
@@ -191,7 +205,8 @@ def prune_all(retention_hours: int) -> None:
         try:
             idx = index_for(meta)
             removed = idx.prune(cutoff, meta.get("backup_track", "birdsong"), live_shift(meta))
-            songlog.prune(meta["stub"], cutoff)
+            if not streams.is_shared(meta):
+                songlog.prune(meta["stub"], cutoff)
             markers.prune(meta["stub"], cutoff)
             health.record_completed_hours(meta, idx)
             if removed:
@@ -272,3 +287,50 @@ def now_playing_title(meta: dict, now: datetime | None = None) -> str:
     if song:
         return f"{song[:90]} - {base}"
     return f"{prog['title'][:90]} - {base}" if prog and prog.get("title") else base
+
+
+# ------------------------------------------------------------- resources
+def stream_resources(meta: dict, procs: dict, mounts: dict) -> dict:
+    """Recorder and relay health for one stream (cheap: no timeline build).
+
+    ``ok`` means the stream does its whole job: liquidsoap runs, a segment was written recently
+    (its own or the shared recording) and, when its MP3 stream is on, the relay is connected to
+    Icecast. Stopped streams are not ``ok`` but are not failures either (``enabled`` is false).
+    CPU and memory are per process, so they are reported for liquidsoap as a whole.
+    """
+    stub = meta["stub"]
+    proc = engine.stream_process(meta, procs)
+    newest = index_for(meta).newest_start()
+    age = (time.time() - newest) if newest is not None else None
+    running = proc.get("statename") == "RUNNING"
+    recording = age is not None and age < RECORDING_FRESH_SECONDS
+    mount = meta.get("mount") or stub
+    mp3 = bool(meta.get("mp3_relay", True))
+    relay = mount in mounts
+    enabled = meta.get("status") == "RUNNING"
+    problems = []
+    if enabled and not running:
+        problems.append(f"liquidsoap {proc.get('statename', 'UNKNOWN').lower()}")
+    if running and not recording:
+        problems.append("no segment in the last %d s" % RECORDING_FRESH_SECONDS)
+    if running and mp3 and not relay:
+        problems.append("MP3 relay not connected to Icecast")
+    failure = engine.failed_streams().get(stub) if enabled else None
+    if failure:
+        problems.insert(0, "stopped by an error; liquidsoap restarts to recover")
+    return {
+        "stub": stub, "name": meta["name"], "mount": mount, "enabled": enabled,
+        "recording_mode": "shared" if streams.is_shared(meta) else meta.get("recording_mode", "aac"),
+        "record_from": meta.get("record_from") or "",
+        "process": proc.get("statename", "UNKNOWN"),
+        "recording": recording, "last_segment_age": round(age, 1) if age is not None else None,
+        "mp3_relay": mp3, "relay_connected": relay, "listeners_mp3": mounts.get(mount, {}).get("listeners", 0),
+        "ok": running and recording and (relay or not mp3) and not failure, "problems": problems,
+        "error": failure or "",
+    }
+
+
+def all_resources() -> list[dict]:
+    procs = supervisor.all_process_info()
+    mounts = icecast.fetch_stats()
+    return [stream_resources(m, procs, mounts) for m in streams.all_streams()]

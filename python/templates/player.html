@@ -76,7 +76,7 @@
               <button class="btn btn-outline-secondary btn-sm" id="btnViz" title="Spectrum analyser"><i class="bi bi-bar-chart-fill"></i><span class="d-none d-sm-inline ms-1">Analyser</span></button>
               <button class="btn btn-outline-secondary btn-sm d-none" id="btnAirplay" title="AirPlay"><i class="bi bi-cast"></i><span class="d-none d-sm-inline ms-1">AirPlay</span></button>
               <button class="btn btn-outline-secondary btn-sm d-none" id="btnCast" title="Play on a Chromecast"><i class="bi bi-cast"></i><span class="d-none d-sm-inline ms-1">Cast</span></button>
-              <button class="btn btn-outline-secondary btn-sm copy-btn" type="button" data-copy="{{ urls.mp3 }}" title="Copy the MP3 address: for Sonos, car apps, VLC or any internet radio"><i class="bi bi-music-note-beamed"></i><span class="d-none d-sm-inline ms-1">MP3</span></button>
+              {% if urls.mp3 %}<button class="btn btn-outline-secondary btn-sm copy-btn" type="button" data-copy="{{ urls.mp3 }}" title="Copy the MP3 address: for Sonos, car apps, VLC or any internet radio"><i class="bi bi-music-note-beamed"></i><span class="d-none d-sm-inline ms-1">MP3</span></button>{% endif %}
               <button class="btn btn-outline-secondary btn-sm copy-btn" type="button" data-copy="{{ urls.hls }}" title="Copy the HLS address: for players that support rewinding"><i class="bi bi-collection-play"></i><span class="d-none d-sm-inline ms-1">HLS</span></button>
             </div>
             <div class="dropdown ms-auto">
@@ -142,6 +142,7 @@
   "song": s.now_playing_song or "",
   "programme": (s.now_programme.title ~ ((' — ' ~ s.now_programme.subtitle) if s.now_programme.subtitle else '')) if s.now_programme else "",
   "markersUrl": url_for('api_markers', stub=s.stub),
+  "markersShared": is_admin,
   "guideUrl": url_for('api_guide', stub=s.stub),
   "castUrl": urls.hls,
   "castArtwork": s.artwork_url or (public_base_url() ~ url_for('static', filename='android-chrome-512x512.png'))

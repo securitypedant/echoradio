@@ -10,12 +10,12 @@
         {% if s.description %}<div class="text-body-secondary small text-truncate" title="{{ s.description }}">{{ s.description }}</div>{% endif %}
       </div>
       {% if is_admin %}
-      <div class="form-check form-switch power-switch flex-shrink-0" title="{{ 'Stop recording and streaming' if s.process_state == 'RUNNING' else 'Start recording and streaming' }}">
+      <div class="form-check form-switch power-switch flex-shrink-0" title="{{ 'Stop recording and streaming' if s.enabled else 'Start recording and streaming' }}">
         <input class="form-check-input" type="checkbox" role="switch" id="toggle-{{ s.stub }}"
-               {% if s.process_state in ('RUNNING', 'STARTING') %}checked{% endif %}
-               hx-post="{{ url_for('stream_stop', stub=s.stub) if s.process_state in ('RUNNING', 'STARTING') else url_for('stream_start', stub=s.stub) }}"
+               {% if s.enabled %}checked{% endif %}
+               hx-post="{{ url_for('stream_stop', stub=s.stub) if s.enabled else url_for('stream_start', stub=s.stub) }}"
                hx-target="#card-{{ s.stub }}" hx-swap="outerHTML" hx-trigger="change">
-        <label class="form-check-label" for="toggle-{{ s.stub }}">{{ 'On' if s.process_state in ('RUNNING', 'STARTING') else 'Off' }}</label>
+        <label class="form-check-label" for="toggle-{{ s.stub }}">{{ 'On' if s.enabled else 'Off' }}</label>
       </div>
       {% endif %}
       <span class="badge rounded-pill status-badge flex-shrink-0">
@@ -57,7 +57,7 @@
       {# Actions: Listen + stream addresses on desktop; Manage (admins) and listener count everywhere. Hidden on phones when it would be empty. #}
       <div class="card-actions {% if is_admin or s.listeners %}d-flex{% else %}d-none d-md-flex{% endif %} align-items-center gap-2 mt-auto pt-4 flex-wrap">
         <a class="btn btn-primary btn-sm d-none d-md-inline-flex align-items-center" hx-boost="true" hx-target="body" hx-swap="innerHTML show:window:top" href="{{ url_for('player', stub=s.stub, autoplay=1) }}"><i class="bi bi-play-fill me-1"></i>Listen</a>
-        <button type="button" class="btn btn-outline-secondary btn-sm copy-btn d-none d-md-inline-flex align-items-center" data-copy="{{ urls.mp3 }}" title="Copy MP3 stream URL (smart speakers, car apps, VLC)"><i class="bi bi-music-note-beamed"></i><span class="ms-1">MP3</span></button>
+        {% if urls.mp3 %}<button type="button" class="btn btn-outline-secondary btn-sm copy-btn d-none d-md-inline-flex align-items-center" data-copy="{{ urls.mp3 }}" title="Copy MP3 stream URL (smart speakers, car apps, VLC)"><i class="bi bi-music-note-beamed"></i><span class="ms-1">MP3</span></button>{% endif %}
         <button type="button" class="btn btn-outline-secondary btn-sm copy-btn d-none d-md-inline-flex align-items-center" data-copy="{{ urls.hls }}" title="Copy HLS URL"><i class="bi bi-collection-play"></i><span class="ms-1">HLS</span></button>
         {% if s.listeners %}<span class="badge text-bg-light border ms-auto" title="{{ s.listeners_hls }} in the web player · {{ s.listeners_mp3 }} on the MP3 stream"><i class="bi bi-headphones me-1"></i>{{ s.listeners }}</span>{% endif %}
         {% if is_admin %}

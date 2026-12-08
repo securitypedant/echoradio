@@ -6,11 +6,11 @@ import os
 from flask import Flask
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-VERSION = "2.1.4"
+VERSION = "2.2.0"
 
 
 def create_app() -> Flask:
-    from mods import state, streams, supervisor
+    from mods import engine, state, sysstats
     from mods.auth import admin_enabled, check_csrf, csrf_token, is_admin
     from mods.config import Config
     from mods.logger import logger
@@ -27,6 +27,21 @@ def create_app() -> Flask:
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 
     register_routes(app)
+
+    import time as _time
+
+    from flask import g, request
+
+    @app.before_request
+    def _timing_start():
+        g._t0 = _time.perf_counter()
+
+    @app.teardown_request
+    def _timing_end(_exc=None):
+        t0 = g.pop("_t0", None)
+        if t0 is not None:
+            sysstats.note_request(request.endpoint, _time.perf_counter() - t0)
+
     app.before_request(first_use_redirect)
     app.before_request(check_csrf)
 
@@ -70,9 +85,13 @@ def create_app() -> Flask:
     logger.info("Echo Radio %s starting (data at %s)", VERSION, Config.DATA_ROOT)
     state.start_housekeeper(lambda: app.config.get("RETENTION_HOURS", 30))
 
+    sysstats.start_sampler()
     if os.environ.get("ECHORADIO_AUTOSTART", "1") != "0":
-        for meta in streams.all_streams():
-            if meta.get("status") == "RUNNING":
-                res = supervisor.control("start", meta["stub"])
-                logger.info("Autostart %s: %s", meta["stub"], res.get("status"))
+        # One liquidsoap process runs every switched-on stream; start it in the background so a
+        # long type-check never holds up the web worker.
+        n = len(engine.active())
+        if n:
+            logger.info("Starting liquidsoap for %d streams", n)
+            engine.apply(log=logger.info, delay=0.5)
+        engine.start_watchdog(log=logger.warning)
     return app
