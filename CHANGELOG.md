@@ -1,5 +1,48 @@
 # Changelog
 
+## 2.2.0 — 2026-12-08
+
+Running many streams. A 30-stream setup (six stations in five timezones) now needs about 1.1 GB of memory instead of about 5 GB, records each station once, and starts reliably.
+
+**New**
+
+- **One liquidsoap process for all streams.** Each stream used to be its own liquidsoap process, and each one costs about 95 MB before doing any work. All recorders and MP3 relays now run in one process. Adding, removing, switching on or off or editing a stream restarts that process, a gap of a few seconds on every stream (changes made in quick succession are applied together). An error in one stream stops only that stream; it shows on the System page and `/healthz/<stream>`, and liquidsoap is restarted to bring it back (at most every 10 minutes, so one broken stream cannot keep interrupting the others). Each stream's liquidsoap log (details page, log viewer) is its share of the shared `liquidsoap.log`.
+- **Shared recordings.** A stream can play another stream's recording instead of recording the same station again, so one station in five timezones is downloaded, encoded and stored once. In the stream form, under Recording, pick "Share the recording of …" (it is suggested when you enter a URL another stream already records). The station URL, station timezone, quality and mode then follow that stream; the timezone, URL name, backup audio, markers and guide stay its own. A recording stream can't be deleted while others share it, and disk figures count each recording once.
+- **MP3 stream switch** per stream. The MP3 address (`/listen/…`) for radios and smart speakers is re-encoded around the clock; switch it off for streams you only play in the web player or through the HLS link. A sharing stream with its MP3 stream off costs nothing in liquidsoap.
+- **System page** (menu, and Settings > Logs): CPU and memory of the container and each service (liquidsoap, web app, nginx, Icecast) every 30 s with 24 hours of history and restart counts, each stream's health, newest segment and MP3 relay connection, the web app's busiest requests, and **Copy diagnostics** for bug reports. JSON at `/api/stats`.
+- **Per-stream health checks** for monitors such as Uptime Kuma: `/healthz/<stream>` answers 200 while the stream records and (when its MP3 stream is on) relays, 503 with the problems otherwise.
+
+**Fixed**
+
+- Markers (#29): anyone who could open the player could add and delete a stream's markers, even with the admin password on. Shared markers can now only be changed by an admin (everyone, when the admin password is off); other listeners can still mark moments, kept in their own browser.
+- Copy recording mode, broken since 2.1.0: every copy-mode stream crashed after its first segment and restarted every 15-20 s, recording about 10 s per cycle and burning CPU on restarts. (Liquidsoap needs a declared bandwidth for a packet copy.)
+- Icecast refused the MP3 stream of every stream past the fifth (403 Forbidden) because its source limit came from the "Maximum streams" setting, default 5. The limit is now at least 100 and the setting is gone, as is the "stream limit reached" button.
+- Start-up with many streams: 30 liquidsoap processes starting together needed about 7 cores and 5.6 GB for a few seconds, and the kernel killed some of them. The single process starts in about 6 seconds, in the background.
+- Web app CPU with many streams: segment directories are rescanned only when they change, one timeline build serves the MP3 relay, the player and the status cards, and disk totals are cached.
+
+**Upgrading**
+
+- Existing streams carry on recording where they left off; the old per-stream supervisor programs are removed automatically. New settings default to the old behaviour (MP3 stream on, each stream records for itself).
+- Downgrading to 2.1.x works, except for streams that share a recording: 2.1.x would start a recorder for each of them, all writing into the shared directory. Switch them to record for themselves (or delete them) first.
+
+## 2.1.4 — 2026-10-29
+
+- Stream details: the Recordings card shows gigabytes once the recordings pass 1000 MB ("3.1 GB on disk").
+- Player: the skip buttons read "30 s" under their direction arrows, and the programme-start button reads "Show start" (it was "Start of show").
+- MP3 relay: ICY "now playing" titles are now sent in UTF-8. Icecast re-encoded them to ISO-8859-1 on the way into the stream, so any non-ASCII character (accented song titles, the middle dot) reached VLC, iOS and ReAmp as a replacement character. The Icecast config gains a default mount with `<charset>UTF-8</charset>`, and bootstrap now regenerates icecast.xml on every start so existing installs pick it up.
+- MP3 relay: the ICY "now playing" title uses plain ASCII separators ("The Country Show - 21:27 London time"). ICY metadata has no declared character set and players of the Winamp family (ReAmp on macOS, for one) decode it as Latin-1, so the middle dot showed as a replacement character.
+
+## 2.1.3 — 2026-10-29
+
+- Stream cards: the header band (artwork, name, description, On switch and status pill) is now the drag handle for reordering; the grip icon is gone. On touch, hold the header briefly to drag so scrolling still works. The On/Off switch moved up into the header next to the status pill, and Listen, the MP3 and HLS copy buttons and the Manage menu share one row at the bottom.
+- Stream cards: the clock line ("07:20 London time · aired 7h ago") is gone, since every card showed the same wall-clock time and the timezones are already in the pills above. The line now reads "Now playing · aired 7h ago".
+- Stream cards on phones: the MP3/HLS copy buttons are hidden (they are on the player), and the action row disappears entirely when there is nothing to show.
+- Home page: removed the "N of M configured" subtitle.
+- Navigation on phones: the menu opens with the links on the left and the theme and GitHub buttons on the right.
+- Player on phones: the card fills the screen with no footer and nothing to scroll; spare space is shared between the header, clocks, timeline and controls, and the play button shrinks a little on short screens (Safari with its toolbars). The clocks, city names and labels are larger (nothing under 12 px), and the play button sits centred between the timeline and the control row. The sleep timer button is icon-only until a timer is running (desktop too), and the pause button has a thin accent ring so it stands out on the dark card.
+- Player buttons are solid, high-contrast fills instead of grey outlines, so they are readable in sunlight.
+- Player: the "Listen in another app" section is replaced by MP3 and HLS copy buttons beside Cast/AirPlay.
+
 ## 2.1.2 — 2026-10-28
 
 - Player: "Rewound 3h 36m" now replaces the "Drag to rewind up to N h" hint under the timeline while rewound; the badge by the clocks only shows "On time" when you are at the delayed position.

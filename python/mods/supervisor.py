@@ -108,3 +108,4 @@ def uptime_text(info: dict) -> str:
         parts.append(f"{minutes}m")
     parts.append(f"{seconds}s")
     return " ".join(parts)
+

@@ -28,6 +28,22 @@
               </div>
               <div class="form-text" id="testUrlResult">Any URL VLC can play usually works: MP3/AAC streams or HLS playlists.</div>
             </div>
+            {% if recorders %}
+            <div class="col-12">
+              <label for="record_from" class="form-label">Recording</label>
+              <select class="form-select" id="record_from" name="record_from" {% if has_followers %}disabled{% endif %}>
+                <option value="" {% if not stream.record_from %}selected{% endif %}>Record this station</option>
+                {% for r in recorders %}
+                <option value="{{ r.stub }}" data-url="{{ r.url }}" data-tz="{{ r.source_timezone }}" data-bitrate="{{ r.bitrate }}" data-mode="{{ r.recording_mode }}" data-name="{{ r.name }}"
+                        {% if stream.record_from == r.stub %}selected{% endif %}>Share the recording of “{{ r.name }}”</option>
+                {% endfor %}
+              </select>
+              <div class="form-text" id="recordFromHelp">
+                {% if has_followers %}Other streams share this stream's recording, so it keeps recording.
+                {% else %}The same station in another timezone? Share an existing stream's recording instead of recording it again: it costs no extra download, disk or encoding, only the MP3 relay for this timezone.{% endif %}
+              </div>
+            </div>
+            {% endif %}
             <div class="col-md-7">
               <label for="stream_description" class="form-label">Description <span class="text-body-secondary">(optional)</span></label>
               <input type="text" class="form-control" id="stream_description" name="stream_description" maxlength="200"
@@ -117,6 +133,14 @@
                 <option value="copy" {% if stream.recording_mode == 'copy' %}selected{% endif %}>Copy the source audio as-is (experimental; AAC sources only)</option>
               </select>
               <div class="form-text">Copy mode skips the encoder, saving CPU and avoiding a generation loss, but only works when the source already sends AAC (most HLS stations). With an MP3 source the stream will not play on Safari or Sonos. The quality setting above is ignored in copy mode.</div>
+            </div>
+            <div class="col-12">
+              <div class="form-check form-switch">
+                <input class="form-check-input" type="checkbox" role="switch" id="mp3_relay" name="mp3_relay" value="1"
+                       {% if stream.mp3_relay is not defined or stream.mp3_relay %}checked{% endif %}>
+                <label class="form-check-label" for="mp3_relay">MP3 stream for radios, smart speakers and car apps</label>
+              </div>
+              <div class="form-text">A plain MP3 address (/listen/…) that any internet radio can play. It is re-encoded around the clock, so switch it off if you only listen in the web player or with the HLS link (which also works in VLC, Safari and Sonos).</div>
             </div>
           </div>
 

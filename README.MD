@@ -79,7 +79,6 @@ Settings first.
 |---|---|
 | Require admin password | Management pages and actions need a login; listening stays open. |
 | Icecast passwords | Used internally; also protect Icecast's own admin pages on port 8000. |
-| Maximum streams | Number of stations you can add. |
 | Keep recordings for | Rolling buffer length in hours (25–168). |
 | Rewind window | How far back the web player can scrub (1–24 h). |
 | Public address | Optional base URL used for the copyable stream links. |
@@ -89,6 +88,29 @@ Settings first.
 Settings also shows disk usage with the projected size at the current retention, keeps the last 30
 automatic configuration backups (one is written on every change) with one-click restore, and trims
 recordings automatically if free space drops below 2 GB or 5 % of the volume.
+
+### System resources and monitoring
+
+**System** (in the menu, and linked from Settings) shows CPU and memory for the container and the
+services (liquidsoap, web app, nginx, Icecast), sampled every 30 s with a 24-hour history and
+restart counts, plus each stream's health, the age of its newest segment, whether its MP3 relay is
+connected, and the web app's busiest requests. **Copy diagnostics** puts a plain-text
+summary on the clipboard for bug reports. The same data is at `/api/stats` (JSON).
+
+For monitors such as Uptime Kuma, `/healthz` covers the container and `/healthz/<stream>` covers one
+stream (its stub or public URL name): HTTP 200 while it records and relays, 503 with a list of
+problems otherwise.
+
+Sizing: one liquidsoap process runs every stream (about 1.1 GB and 0.8 of a core for 30 streams,
+each with an MP3 stream, six of them recording). Each MP3 stream is a decoder and an MP3 encoder
+running around the clock, so switch it off for streams you only play in the web player or through
+the HLS link. Adding, removing, starting, stopping or editing a stream restarts that process, a gap
+of a few seconds on every stream.
+
+**Same station, several timezones:** add the first one normally, then for each further timezone pick
+"Share the recording of …" under Recording (it is suggested when you enter a URL that is already
+recorded). The station is then downloaded, encoded and stored once, and each extra timezone only
+costs its MP3 relay.
 
 Per stream you can also choose a **recording mode**: the default re-encodes to AAC at the chosen
 quality; "copy" records the source's AAC packets as-is (less CPU, no generation loss, but only for

@@ -59,10 +59,6 @@
               </div>
               <div class="form-text">For Icecast's own admin pages on port 8000.</div>
             </div>
-            <div class="col-md-4">
-              <label for="icecast_max_sources" class="form-label">Maximum streams</label>
-              <input type="number" min="1" max="50" class="form-control" id="icecast_max_sources" name="icecast_max_sources" value="{{ config.icecast_max_sources }}">
-            </div>
           </div>
 
           <h3 class="h6 text-uppercase text-body-secondary">Recording and playback</h3>
@@ -189,7 +185,8 @@
       <div class="card-body p-4">
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
           <h2 class="h5 mb-0">Logs</h2>
-          <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('logs_page') }}"><i class="bi bi-journal-text me-1"></i>Open log viewer</a>
+          <span class="d-flex gap-2"><a class="btn btn-outline-secondary btn-sm" href="{{ url_for('system_page') }}"><i class="bi bi-speedometer2 me-1"></i>System resources</a>
+          <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('logs_page') }}"><i class="bi bi-journal-text me-1"></i>Open log viewer</a></span>
         </div>
         <p class="text-body-secondary small mt-2 mb-3">Search, filter and follow the server and per-stream logs.</p>
         <div class="list-group list-group-flush">

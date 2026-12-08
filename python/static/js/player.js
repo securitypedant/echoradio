@@ -261,7 +261,7 @@
       dbg('start player=hls.js/' + Hls.version + ' lead=' + cfg.leadSeconds + ' buffer=' + cfg.bufferSeconds + ' backBuffer=' + cfg.backBufferSeconds + ' hole=' + cfg.bufferHole);
       initHls();
     } else {
-      setStatus('This browser cannot play HLS audio. Use the MP3 link below.');
+      setStatus('This browser cannot play HLS audio. Copy the MP3 address with the MP3 button and open it in another app.');
       return;
     }
     play();
@@ -474,7 +474,7 @@
       const d = await resp.json();
       programmes = d.programmes || [];
       guideLoadedFor = key;
-      if (hourLabel) hourLabel.textContent = programmes.length ? 'Start of show' : 'Top of hour';
+      if (hourLabel) hourLabel.textContent = programmes.length ? 'Show start' : 'Top of hour';
       if (ui.hour) ui.hour.title = programmes.length ? 'Start of this show; press again for the previous one' : 'Start of this hour; press again for the previous hour';
       renderGuide();
     } catch (e) { /* ignore */ }
@@ -529,9 +529,30 @@
   // ---- markers ---------------------------------------------------------------------
   const markBtn = $('btnMark'), markersList = $('markersList'), ticks = $('markerTicks');
   const csrf = document.body.dataset.csrf;
+  // Shared markers live on the server and only an admin can add or delete them (with admin mode
+  // off, everyone is admin). Anyone else keeps their own markers in this browser (localStorage).
+  const sharedEdit = !!cfg.markersShared;
+  const localKey = 'er-markers-' + cfg.stub;
+  const LOCAL_KEEP_MS = 8 * 86400000;
   let markerItems = [];
+  let sharedItems = [];
+  function localMarkers() {
+    try {
+      const items = JSON.parse(localStorage.getItem(localKey) || '[]');
+      return Array.isArray(items) ? items.filter((m) => m && typeof m.aired_at === 'number' && m.aired_at * 1000 > Date.now() - LOCAL_KEEP_MS) : [];
+    } catch (e) { return []; }
+  }
+  function saveLocalMarkers(items) {
+    try { localStorage.setItem(localKey, JSON.stringify(items.slice(-200))); } catch (e) { /* storage full or blocked */ }
+  }
+  function mergeMarkers() {
+    markerItems = sharedItems.map((m) => ({ ...m, local: false })).concat(localMarkers().map((m) => ({ ...m, local: true })))
+      .sort((a, b) => a.aired_at - b.aired_at);
+    renderMarkers();
+  }
   async function loadMarkers() {
-    try { const r = await fetch(cfg.markersUrl, { cache: 'no-store' }); if (r.ok) { markerItems = await r.json(); renderMarkers(); } } catch (e) { /* ignore */ }
+    try { const r = await fetch(cfg.markersUrl, { cache: 'no-store' }); if (r.ok) sharedItems = await r.json(); } catch (e) { /* ignore */ }
+    mergeMarkers();
   }
   function renderMarkers() {
     const r = range();
@@ -564,11 +585,14 @@
       const inBuffer = r && r.pdtAt(r.start) !== null && m.aired_at * 1000 >= r.pdtAt(r.start);
       row.innerHTML = '<button type="button" class="btn btn-sm ' + (inBuffer ? 'btn-outline-secondary' : 'btn-outline-secondary disabled') + ' time"></button>' +
         '<span class="flex-grow-1 text-truncate label"></span>' +
-        '<button type="button" class="btn btn-sm btn-link text-danger p-0 del" title="Delete marker"><i class="bi bi-x-lg"></i></button>';
+        ((m.local || sharedEdit) ? '<button type="button" class="btn btn-sm btn-link text-danger p-0 del" title="Delete marker"><i class="bi bi-x-lg"></i></button>' : '');
       row.querySelector('.time').textContent = fmtSrc.format(m.aired_at * 1000);
       row.querySelector('.label').textContent = m.label || new Date(m.aired_at * 1000).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+      if (m.local && !sharedEdit) row.querySelector('.label').title = 'Saved in this browser only';
       row.querySelector('.time').addEventListener('click', () => { const rr = range(); if (rr) { seekTo(rr.timeAt(m.aired_at * 1000)); if (!started) start(); } });
-      row.querySelector('.del').addEventListener('click', async () => {
+      const del = row.querySelector('.del');
+      if (del) del.addEventListener('click', async () => {
+        if (m.local) { saveLocalMarkers(localMarkers().filter((x) => x.id !== m.id)); mergeMarkers(); return; }
         await fetch(cfg.markersUrl + '/' + encodeURIComponent(m.id), { method: 'DELETE', headers: { 'X-CSRF-Token': csrf } });
         loadMarkers();
       });
@@ -581,6 +605,14 @@
     if (pdt === null) { showToast('Start playing first.', 'warning'); return; }
     const p = programmeAt(pdt);
     const label = (apiState && apiState.now_playing_song) || (p ? progLabel(p) : '');
+    if (!sharedEdit) {
+      const items = localMarkers();
+      items.push({ id: 'l' + Date.now().toString(36), aired_at: pdt / 1000, label: String(label).slice(0, 120) });
+      saveLocalMarkers(items);
+      showToast('Marked ' + fmtSrc.format(pdt) + (label ? ' · ' + label : '') + ' (saved in this browser)', 'success');
+      mergeMarkers();
+      return;
+    }
     const resp = await fetch(cfg.markersUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
       body: JSON.stringify({ aired_at: pdt / 1000, label: label }) });
     if (resp.ok) { showToast('Marked ' + fmtSrc.format(pdt) + (label ? ' · ' + label : ''), 'success'); loadMarkers(); }

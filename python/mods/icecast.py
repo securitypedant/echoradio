@@ -11,6 +11,14 @@ from xml.sax.saxutils import escape
 from mods.config import Config, load_server_config
 
 
+def max_sources(server_cfg: dict) -> int:
+    """Icecast source limit: generous, since an idle slot costs nothing and a full table refuses
+    every further stream's relay with 403 (the old default of 5 broke installs with 6+ streams)."""
+    from mods import streams
+    configured = int(server_cfg.get("icecast_max_sources") or 0)
+    return max(configured, 100, len(streams.all_streams()) + 10)
+
+
 def render_icecast_config(server_cfg: dict | None = None) -> str:
     server_cfg = server_cfg or load_server_config(Config.SERVER_CONFIG_FILE)
     with open(os.path.join(Config.CONFIG_TEMPLATES, "icecast.xml.tmpl"), encoding="utf-8") as fh:
@@ -18,7 +26,7 @@ def render_icecast_config(server_cfg: dict | None = None) -> str:
     public = server_cfg.get("public_base_url") or ""
     host = re.sub(r"^https?://", "", public).split("/")[0].split(":")[0] or "localhost"
     return tmpl.substitute({
-        "icecast_max_sources": int(server_cfg.get("icecast_max_sources") or 5),
+        "icecast_max_sources": max_sources(server_cfg),
         "icecast_admin_password": escape(server_cfg.get("icecast_admin_password") or "ChangeMePlease"),
         "icecast_source_password": escape(server_cfg.get("icecast_source_password") or "ChangeMePlease"),
         "icecast_hostname": escape(host),

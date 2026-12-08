@@ -70,6 +70,8 @@ def prune(stub: str, before: float) -> None:
     keep = bisect.bisect_left(times, before)
     keep = max(0, keep - 1)  # keep the entry that was current at the cutoff
     path = path_for(stub)
+    if os.path.islink(path):
+        return  # another stream's log (shared recording): that stream prunes it
     tmp = path + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as fh:

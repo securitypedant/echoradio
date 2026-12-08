@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}System · Echo Radio{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-end gap-3 mb-3">
+  <div>
+    <h1 class="h3 mb-1">System</h1>
+    <div class="text-body-secondary">CPU and memory of the services (liquidsoap runs every stream) and each stream's health, sampled every 30 s and kept for 24 hours. CPU is in % of one core.</div>
+  </div>
+  <div class="d-flex gap-2">
+    <button type="button" class="btn btn-outline-secondary" id="copyDiag"><i class="bi bi-clipboard me-1"></i>Copy diagnostics</button>
+  </div>
+</div>
+
+<div id="sysRoot" data-url="{{ url_for('api_stats') }}" data-health-url="{{ url_for('stream_healthz', name='__NAME__') }}">
+  <div class="row g-3 mb-3" id="sysTiles">
+    <div class="col-6 col-lg"><div class="card shadow-sm h-100"><div class="card-body"><div class="stat-label">CPU</div><div class="stat-value" data-k="cpu">…</div><div class="stat-sub" data-k="cpu_sub"></div></div></div></div>
+    <div class="col-6 col-lg"><div class="card shadow-sm h-100"><div class="card-body"><div class="stat-label">Memory</div><div class="stat-value" data-k="mem">…</div><div class="stat-sub" data-k="mem_sub"></div></div></div></div>
+    <div class="col-6 col-lg"><div class="card shadow-sm h-100"><div class="card-body"><div class="stat-label">Streams healthy</div><div class="stat-value" data-k="healthy">…</div><div class="stat-sub" data-k="healthy_sub"></div></div></div></div>
+    <div class="col-6 col-lg"><div class="card shadow-sm h-100"><div class="card-body"><div class="stat-label">Restarts, 24 h</div><div class="stat-value" data-k="restarts">…</div><div class="stat-sub" data-k="restarts_sub"></div></div></div></div>
+    <div class="col-12 col-lg"><div class="card shadow-sm h-100"><div class="card-body"><div class="stat-label">Disk free</div><div class="stat-value" data-k="disk">…</div><div class="stat-sub" data-k="disk_sub"></div></div></div></div>
+  </div>
+
+  <div class="row g-3 mb-3">
+    <div class="col-lg-7">
+      <div class="card shadow-sm h-100"><div class="card-body">
+        <div class="d-flex justify-content-between align-items-baseline flex-wrap gap-2">
+          <h2 class="h6 mb-0">CPU, last 24 hours <span class="text-body-secondary fw-normal">· cores in use<span id="cpuOf"></span></span></h2>
+          <div class="chart-legend" id="cpuLegend"></div>
+        </div>
+        <div class="sys-chart" id="cpuChart"></div>
+      </div></div>
+    </div>
+    <div class="col-lg-5">
+      <div class="card shadow-sm h-100"><div class="card-body">
+        <h2 class="h6 mb-0">Memory, last 24 hours <span class="text-body-secondary fw-normal">· GB in use</span></h2>
+        <div class="sys-chart" id="memChart"></div>
+      </div></div>
+    </div>
+  </div>
+
+  <div class="card shadow-sm mb-3">
+    <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <span><i class="bi bi-broadcast me-2"></i>Streams</span>
+      <span class="small text-body-secondary">click a heading to sort · each stream has a monitor URL: <code>/healthz/&lt;name&gt;</code></span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle mb-0 sys-table" id="streamTable">
+        <thead><tr>
+          <th data-sort="name">Stream</th>
+          <th data-sort="ok">Health</th>
+          <th data-sort="last_segment_age" class="text-end">Last segment</th>
+          <th data-sort="relay_connected">MP3 stream</th>
+          <th data-sort="recording_mode" class="d-none d-md-table-cell">Recording</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="row g-3">
+    <div class="col-lg-6">
+      <div class="card shadow-sm h-100">
+        <div class="card-header"><i class="bi bi-hdd-stack me-2"></i>Services</div>
+        <table class="table table-sm mb-0 sys-table" id="serviceTable">
+          <thead><tr><th>Service</th><th class="text-end">CPU</th><th class="d-none d-md-table-cell">Last hour</th><th class="text-end">1 h avg</th><th class="text-end">Memory</th><th class="text-end">Restarts</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="col-lg-6">
+      <div class="card shadow-sm h-100">
+        <div class="card-header d-flex justify-content-between"><span><i class="bi bi-globe me-2"></i>Web app requests</span><span class="small text-body-secondary">last 30 s window</span></div>
+        <table class="table table-sm mb-0 sys-table" id="routeTable">
+          <thead><tr><th>Endpoint</th><th class="text-end">Per min</th><th class="text-end">Avg</th><th class="text-end">Max</th><th class="text-end">Busy</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="small text-body-secondary mt-3" id="sysUpdated"></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ asset_url('js/system.js') }}" defer></script>
+{% endblock %}

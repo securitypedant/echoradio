@@ -35,6 +35,7 @@ def register_routes(app) -> None:
     add("/settings/import", "settings_import", views.settings_import, methods=["POST"])
     add("/settings/backups/<name>/restore", "settings_restore", views.settings_restore, methods=["POST"])
     add("/logs", "logs_page", views.logs_page)
+    add("/system", "system_page", views.system_page)
     add("/logs/<name>", "server_log", views.server_log)
 
     # HLS
@@ -59,3 +60,5 @@ def register_routes(app) -> None:
     add("/api/test-url", "api_test_url", api.api_test_url, methods=["POST"])
     add("/api/directory", "api_directory", api.api_directory)
     add("/healthz", "healthz", api.healthz)
+    add("/healthz/<name>", "stream_healthz", api.stream_healthz)
+    add("/api/stats", "api_stats", api.api_stats)
