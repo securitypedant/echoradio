@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.3.0 — unreleased
+## 2.3.0 — 2026-12-25
 
 Configuration from code, and fixed UTC offsets. Stations and their streams can now be described in one JSON file that the server checks and applies, an installation can start fully configured without the setup page, and exports are complete.
 
