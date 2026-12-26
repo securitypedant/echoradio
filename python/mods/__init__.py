@@ -6,7 +6,7 @@ import os
 from flask import Flask
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 
 
 def create_app() -> Flask:
@@ -72,6 +72,12 @@ def create_app() -> Flask:
             return f"{round(float(value) * 100)}%"
         except (TypeError, ValueError):
             return "0%"
+
+    @app.template_filter("tz_option")
+    def tz_option(tz):
+        """Picker text for a zone: "Europe/London", or "UTC-8" for a fixed offset."""
+        import delay
+        return delay.zone_label(tz) if tz in delay.FIXED_ZONES else str(tz).replace("_", " ")
 
     @app.template_filter("size_mb")
     def size_mb(value):

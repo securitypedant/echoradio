@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from collections import deque
 from zoneinfo import available_timezones
@@ -11,11 +12,13 @@ from zoneinfo import available_timezones
 from flask import (Response, abort, current_app, flash, redirect, render_template, request, send_file,
                    session, url_for)
 
-from mods import backups, disk, engine, guide, health, icecast, state, streams, supervisor
+from mods import backups, disk, engine, guide, health, icecast, state, stationsfile, streams, supervisor
 from mods.auth import auth_required, hash_password, is_admin
-from mods.config import Config, load_server_config, save_server_config, SERVER_DEFAULTS, TUNABLE_BOUNDS, LIQUIDSOAP_TUNABLES, clamp_tunable
+from mods.config import (Config, load_server_config, save_server_config, generate_password, new_server_config,
+                         PLACEHOLDER_PASSWORD,
+                         SERVER_DEFAULTS, TUNABLE_BOUNDS, LIQUIDSOAP_TUNABLES, clamp_tunable)
 from mods.logger import logger
-from mods.utils import export_config_zip, grouped_timezones, import_config_zip, stream_urls
+from mods.utils import grouped_timezones, stream_urls
 
 SERVER_LOGS = ("echoradio.log", "liquidsoap.log", "web.log", "maintenance.log", "icecast.log", "nginx.log", "supervisord.log",
                "icecast-access.log", "icecast-error.log")
@@ -29,7 +32,7 @@ def first_use_redirect():
     """Send everything to the setup page until the server has been configured once."""
     if not first_use():
         return None
-    allowed = {"settings", "static", "healthz", "stream_healthz", "api_title", "login", "about", "manifest",
+    allowed = {"settings", "settings_import", "static", "healthz", "stream_healthz", "api_title", "login", "about", "manifest",
                "service_worker", "fallback_preview", "api_delay"}
     if request.endpoint in allowed or request.path.startswith("/hls/"):
         return None
@@ -409,7 +412,10 @@ def settings():
         for key in ("icecast_admin_password", "icecast_source_password"):
             val = (form.get(key) or "").strip()
             if not val:
-                errors.append("Icecast passwords cannot be empty.")
+                # Left blank: keep the current one, or generate one (nobody has to type these;
+                # they are shown here afterwards).
+                current = cfg.get(key) or ""
+                val = current if current and current != PLACEHOLDER_PASSWORD else generate_password()
             elif any(c in val for c in "<>&\"'"):
                 errors.append("Icecast passwords cannot contain < > & \" or '.")
             new[key] = val
@@ -476,6 +482,31 @@ def _disk_summary(cfg: dict) -> dict:
             "streams": len(all_meta)}
 
 
+def _apply_imported(stubs: list[str]) -> None:
+    """After definition files changed on disk (restore or import): rewrite what derives from them,
+    restart Icecast and liquidsoap, and build missing fallback audio in the background."""
+    cfg = load_server_config(Config.SERVER_CONFIG_FILE)
+    icecast.write_icecast_config(cfg)
+    supervisor.control("restart", "icecast")
+    metas = [m for m in (streams.load_metadata(stub) for stub in stubs) if m]
+    # Recording streams first: a sharing stream looks its recording stream up.
+    metas.sort(key=streams.is_shared)
+    done = []
+    for meta in metas:
+        done.append(streams.materialize(meta, cfg, fallback=False, log=logger.info))
+        state.forget_index(meta["stub"])
+    Config.apply_server_config(current_app)
+    engine.restart(log=logger.info)
+
+    def fallbacks():
+        for meta in done:
+            try:
+                streams.ensure_fallback_sets(meta, log=logger.info)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Fallback audio for %s failed: %s", meta["stub"], exc)
+    threading.Thread(target=fallbacks, name="import-fallbacks", daemon=True).start()
+
+
 @auth_required
 def settings_restore(name: str):
     try:
@@ -483,15 +514,7 @@ def settings_restore(name: str):
     except (ValueError, OSError, KeyError) as exc:
         flash(f"Restore failed: {exc}", "danger")
         return redirect(url_for("settings"))
-    cfg = load_server_config(Config.SERVER_CONFIG_FILE)
-    icecast.write_icecast_config(cfg)
-    supervisor.control("restart", "icecast")
-    for stub in stubs:
-        meta = streams.load_metadata(stub)
-        if meta:
-            streams.materialize(meta, cfg, log=logger.info)
-    Config.apply_server_config(current_app)
-    engine.restart(log=logger.info)
+    _apply_imported(stubs)
     logger.info("Restored backup %s (%d streams)", name, len(stubs))
     flash(f"Restored backup {name} ({len(stubs)} streams). The streams restart in a moment.", "success")
     return redirect(url_for("settings"))
@@ -499,31 +522,52 @@ def settings_restore(name: str):
 
 @auth_required
 def settings_export():
-    return send_file(export_config_zip(), as_attachment=True, download_name="echoradio-config.zip",
+    """The configuration zip (as the automatic backups), or with ?format=stations the stations file."""
+    if request.args.get("format") == "stations":
+        text = json.dumps(stationsfile.export(), indent=2, ensure_ascii=False) + "\n"
+        return Response(text, mimetype="application/json",
+                        headers={"Content-Disposition": 'attachment; filename="echoradio-stations.json"'})
+    return send_file(backups.build_zip(), as_attachment=True, download_name="echoradio-config.zip",
                      mimetype="application/zip")
 
 
 @auth_required
 def settings_import():
+    """Import an exported configuration zip, or a stations file (.json)."""
     file = request.files.get("config_file")
-    if not file or not file.filename.lower().endswith(".zip"):
-        flash("Upload the .zip exported from Settings.", "danger")
+    name = (file.filename or "").lower() if file else ""
+    if not name.endswith((".zip", ".json")):
+        flash("Upload a configuration .zip exported from Settings, or a stations .json file.", "danger")
         return redirect(url_for("settings"))
+    was_first_use = first_use()
+    if not was_first_use:
+        backups.snapshot("before-import")
     try:
-        imported = import_config_zip(file.stream)
+        if name.endswith(".json"):
+            doc = json.loads(file.stream.read().decode("utf-8"))
+            result = stationsfile.apply(doc, log=logger.info, create_server_config=was_first_use)
+            if result.errors:
+                for e in result.errors[:8]:
+                    flash(e, "danger")
+                if len(result.errors) > 8:
+                    flash(f"… and {len(result.errors) - 8} more problems.", "danger")
+                return redirect(url_for("settings"))
+            for w in result.warnings[:5]:
+                flash(w, "warning")
+            imported = result.stubs
+        else:
+            imported = backups.restore_zip(file.stream)
+            if first_use():
+                # An export without server settings: defaults, with generated Icecast passwords.
+                save_server_config(Config.SERVER_CONFIG_FILE, new_server_config())
     except Exception as exc:  # noqa: BLE001
         flash(f"Import failed: {exc}", "danger")
         return redirect(url_for("settings"))
-    cfg = load_server_config(Config.SERVER_CONFIG_FILE)
-    icecast.write_icecast_config(cfg)
-    supervisor.control("restart", "icecast")
-    for stub in imported:
-        meta = streams.load_metadata(stub)
-        if meta:
-            streams.materialize(meta, cfg, log=logger.info)
-    Config.apply_server_config(current_app)
-    engine.restart(log=logger.info)
+    _apply_imported(imported)
     backups.snapshot("import")
     logger.info("Configuration imported (%d streams)", len(imported))
+    if was_first_use:
+        flash(f"Welcome! Configuration imported ({len(imported)} streams). Check the passwords in Settings.", "success")
+        return redirect(url_for("home"))
     flash(f"Configuration imported ({len(imported)} streams).", "success")
     return redirect(url_for("home"))

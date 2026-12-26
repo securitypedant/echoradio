@@ -199,7 +199,7 @@ def api_guide(stub: str):
         return jsonify({"error": "from and to (epoch seconds) required"}), 400
     if t_to <= t_from or t_to - t_from > 3 * 86400:
         return jsonify({"error": "window must be positive and at most 3 days"}), 400
-    settings = guide.load_settings(meta["stub"])
+    settings = guide.settings_for(meta)
     return jsonify({"provider": settings["provider"], "programmes": guide.programmes(meta, t_from, t_to)})
 
 
