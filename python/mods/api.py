@@ -18,7 +18,8 @@ def _public(s: dict) -> dict:
             "source_timezone", "target_timezone", "delay_seconds", "delay_text", "aired_at",
             "aired_at_iso", "listener_now", "source_now", "source_offset", "target_offset",
             "coverage", "hours_recorded", "listeners", "listeners_mp3", "listeners_hls", "backup_track",
-            "backup_label", "bitrate", "mount", "now_playing_song", "artwork_url", "aired_day", "source_city", "target_city", "now_programme", "recording_mode", "fill_label")
+            "backup_label", "bitrate", "mount", "now_playing_song", "artwork_url", "aired_day", "source_city", "target_city", "now_programme", "recording_mode", "fill_label",
+            "station", "station_name", "enabled")
     out = {k: s.get(k) for k in keys}
     out["urls"] = stream_urls(s)
     return out
@@ -165,7 +166,7 @@ def api_markers(stub: str):
     if meta is None:
         abort(404)
     if request.method == "GET":
-        return jsonify(markers.load(meta["stub"]))
+        return jsonify(markers.load(meta["station"]))
     if not is_admin():
         abort(401)
     data = request.get_json(silent=True) or {}
@@ -173,7 +174,7 @@ def api_markers(stub: str):
         aired_at = float(data.get("aired_at"))
     except (TypeError, ValueError):
         return jsonify({"error": "aired_at (epoch seconds) required"}), 400
-    item = markers.add(meta["stub"], aired_at, str(data.get("label") or ""))
+    item = markers.add(meta["station"], aired_at, str(data.get("label") or ""))
     return jsonify(item), 201
 
 
@@ -183,7 +184,7 @@ def api_marker_delete(stub: str, marker_id: str):
     meta = streams.resolve(stub)
     if meta is None:
         abort(404)
-    return jsonify({"ok": markers.remove(meta["stub"], marker_id)})
+    return jsonify({"ok": markers.remove(meta["station"], marker_id)})
 
 
 # -------------------------------------------------------------------- guide

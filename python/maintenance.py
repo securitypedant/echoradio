@@ -97,8 +97,8 @@ def main() -> int:
         pass
     load_server_config(Config.SERVER_CONFIG_FILE)
     all_meta = streams.all_streams()
-    for meta in all_meta:
-        streams.ensure_fallback_sets(meta, log=log)
+    for station in streams.all_stations():
+        streams.ensure_fallback_sets(station, log=log)
     for meta in all_meta:
         convert_legacy(meta)
     log("done")

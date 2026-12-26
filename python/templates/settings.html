@@ -165,7 +165,7 @@
         </div>
         <div class="small text-body-secondary d-flex flex-wrap gap-3">
           <span>{{ disk.human(disk.used) }} used of {{ disk.human(disk.total) }} · {{ disk.human(disk.free) }} free</span>
-          <span>Recordings: {{ disk.human(disk.recordings) }} now, about {{ disk.human(disk.projected) }} at {{ config.retention_hours }} h for {{ disk.streams }} stream{{ '' if disk.streams == 1 else 's' }}</span>
+          <span>Recordings: {{ disk.human(disk.recordings) }} now, about {{ disk.human(disk.projected) }} at {{ config.retention_hours }} h for {{ disk.stations }} station{{ '' if disk.stations == 1 else 's' }}</span>
         </div>
         {% if disk.low %}<div class="alert alert-danger mt-3 mb-0 small">Free space is below the safety margin ({{ disk.human(disk.threshold) }}). Recordings are being trimmed{% if disk.trimmed_hours %} by {{ disk.trimmed_hours }} h{% endif %} to keep the volume usable. Lower the retention or free some space.</div>
         {% elif disk.projected > disk.free + disk.recordings %}<div class="alert alert-warning mt-3 mb-0 small">At the current retention the recordings will outgrow the volume. Lower the retention or add space.</div>{% endif %}
@@ -175,7 +175,7 @@
     <div class="card shadow-sm mt-3">
       <div class="card-body p-4">
         <h2 class="h5">Backup and restore</h2>
-        <p class="text-body-secondary small">Settings and stream definitions are saved automatically on every change (last {{ 30 }} kept). Recordings are not included. The export holds the settings (with the passwords), every stream, its programme guide and its markers; import takes that .zip or a stations file (.json).</p>
+        <p class="text-body-secondary small">Settings, station and stream definitions are saved automatically on every change (last {{ 30 }} kept). Recordings are not included. The export holds the settings (with the passwords), every station with its programme guide and markers, and every stream; import takes that .zip or a stations file (.json).</p>
         {% if backups %}
         <div class="list-group list-group-flush mb-3 backup-list">
           {% for b in backups[:10] %}

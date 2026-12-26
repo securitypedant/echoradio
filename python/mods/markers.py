@@ -1,4 +1,6 @@
-"""Listener markers ("mark this moment") per stream, stored in <stream>/markers.json."""
+"""Listener markers ("mark this moment"). They mark moments of a station's broadcast, so they are
+kept per station (<station>/markers.json) and every stream of the station shows them. The functions
+take the station's slug."""
 from __future__ import annotations
 
 import json
@@ -14,7 +16,7 @@ _lock = threading.Lock()
 
 
 def path_for(stub: str) -> str:
-    return os.path.join(streams.stream_dir(stub), "markers.json")
+    return os.path.join(streams.station_dir(stub), "markers.json")
 
 
 def load(stub: str) -> list[dict]:

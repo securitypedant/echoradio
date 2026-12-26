@@ -15,8 +15,8 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button class="btn btn-outline-secondary" type="submit"><i class="bi bi-{{ 'stop' if s.enabled else 'play' }}-circle me-1"></i>{{ 'Stop' if s.enabled else 'Start' }}</button>
     </form>
-    <button type="button" class="btn btn-outline-danger confirm-action" data-action="{{ url_for('stream_reset', stub=s.stub) }}" data-title="Clear recordings" data-body="Delete everything recorded for “{{ s.name }}” and start the buffer again?" data-button="Clear recordings"><i class="bi bi-eraser me-1"></i>Clear</button>
-    <button type="button" class="btn btn-outline-danger confirm-action" data-action="{{ url_for('stream_delete', stub=s.stub) }}" data-title="Delete stream" data-body="Delete “{{ s.name }}” and all of its recordings?" data-button="Delete"><i class="bi bi-trash me-1"></i>Delete</button>
+    <button type="button" class="btn btn-outline-danger confirm-action" data-action="{{ url_for('stream_reset', stub=s.stub) }}" data-title="Clear recordings" data-body="Delete everything recorded for the station “{{ s.station_name }}” and start the buffer again?" data-button="Clear recordings"><i class="bi bi-eraser me-1"></i>Clear</button>
+    <button type="button" class="btn btn-outline-danger confirm-action" data-action="{{ url_for('stream_delete', stub=s.stub) }}" data-title="Delete stream" data-body="{% if s.siblings %}Delete the stream “{{ s.name }}”? Its station stays, with its recordings.{% else %}Delete “{{ s.name }}”, its station and all of its recordings?{% endif %}" data-button="Delete"><i class="bi bi-trash me-1"></i>Delete</button>
   </div>
 </div>
 

@@ -1,4 +1,4 @@
-"""Configuration backups: a zip of server_config.json and every stream's definition files,
+"""Configuration backups: a zip of server_config.json and every station's and stream's definition files,
 written to <DATA_ROOT>/backups on every change (and on demand). Recordings are never included."""
 from __future__ import annotations
 
@@ -12,7 +12,11 @@ from mods.config import Config
 
 KEEP = 30
 NAME_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z0-9_-]{1,40}\.zip$")
-STREAM_FILES = ("metadata.json", "schedule.json", "markers.json")
+STATION_FILES = ("station.json", "schedule.json", "markers.json")
+STREAM_FILES = ("stream.json",)
+# 2.x exports and backups (one directory per stream) can still be restored: mods/migrate.py
+# converts them afterwards.
+LEGACY_STREAM_FILES = ("metadata.json", "schedule.json", "markers.json")
 STUB_RE = re.compile(r"^[a-z0-9]{1,40}$")
 
 
@@ -21,17 +25,21 @@ def backups_dir() -> str:
 
 
 def build_zip() -> io.BytesIO:
-    """The export / backup zip: server_config.json and each stream's STREAM_FILES."""
+    """The export / backup zip: server_config.json, each station's definition, guide and markers,
+    and each stream's definition."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         if os.path.exists(Config.SERVER_CONFIG_FILE):
             zf.write(Config.SERVER_CONFIG_FILE, "server_config.json")
-        if os.path.isdir(Config.STREAMS_ROOT):
-            for stub in sorted(os.listdir(Config.STREAMS_ROOT)):
-                for name in STREAM_FILES:
-                    path = os.path.join(Config.STREAMS_ROOT, stub, name)
+        for folder, root, names in (("stations", Config.STATIONS_ROOT, STATION_FILES),
+                                    ("streams", Config.STREAMS_ROOT, STREAM_FILES)):
+            if not os.path.isdir(root):
+                continue
+            for slug in sorted(os.listdir(root)):
+                for name in names:
+                    path = os.path.join(root, slug, name)
                     if os.path.exists(path):
-                        zf.write(path, f"streams/{stub}/{name}")
+                        zf.write(path, f"{folder}/{slug}/{name}")
     buf.seek(0)
     return buf
 
@@ -46,6 +54,26 @@ def snapshot(reason: str = "change") -> str | None:
         with open(path, "wb") as fh:
             fh.write(build_zip().getvalue())
         prune()
+        return name
+    except OSError:
+        return None
+
+
+def snapshot_legacy(reason: str) -> str | None:
+    """Backup of 2.x definition files (before they are converted), restorable like any other."""
+    reason = re.sub(r"[^a-z0-9_-]", "", reason.lower())[:40] or "legacy"
+    try:
+        os.makedirs(backups_dir(), exist_ok=True)
+        name = f"{time.strftime('%Y%m%d-%H%M%S')}-{reason}.zip"
+        with zipfile.ZipFile(os.path.join(backups_dir(), name), "w", zipfile.ZIP_DEFLATED) as zf:
+            if os.path.exists(Config.SERVER_CONFIG_FILE):
+                zf.write(Config.SERVER_CONFIG_FILE, "server_config.json")
+            if os.path.isdir(Config.STREAMS_ROOT):
+                for stub in sorted(os.listdir(Config.STREAMS_ROOT)):
+                    for fname in LEGACY_STREAM_FILES:
+                        path = os.path.join(Config.STREAMS_ROOT, stub, fname)
+                        if os.path.exists(path):
+                            zf.write(path, f"streams/{stub}/{fname}")
         return name
     except OSError:
         return None
@@ -74,15 +102,23 @@ def prune(keep: int = KEEP) -> None:
 
 
 def restore_zip(fileobj) -> list[str]:
-    """Write server_config.json and stream definition files from a backup or export zip (a path or
-    a file object) into the data directory. Anything else in the zip is ignored. Returns stubs."""
+    """Write server_config.json and the definition files from a backup or export zip (a path or a
+    file object) into the data directory; anything else in the zip is ignored. A 2.x zip is
+    converted to stations and streams. Returns the stubs of the streams restored.
+
+    The caller makes the running services follow (links, liquidsoap, fallback audio)."""
+    from mods import migrate, streams
     data_root = os.path.abspath(Config.DATA_ROOT)
     stubs: list[str] = []
     with zipfile.ZipFile(fileobj) as zf:
-        for member in zf.namelist():
+        members = zf.namelist()
+        legacy = not any(m.startswith("stations/") for m in members)
+        for member in members:
             parts = member.split("/")
-            ok = member == "server_config.json" or (
-                len(parts) == 3 and parts[0] == "streams" and STUB_RE.match(parts[1]) and parts[2] in STREAM_FILES)
+            ok = member == "server_config.json"
+            if len(parts) == 3 and STUB_RE.match(parts[1]):
+                ok = ((parts[0] == "stations" and parts[2] in STATION_FILES)
+                      or (parts[0] == "streams" and parts[2] in (LEGACY_STREAM_FILES if legacy else STREAM_FILES)))
             if not ok:
                 continue
             target = os.path.abspath(os.path.join(data_root, member))
@@ -91,8 +127,11 @@ def restore_zip(fileobj) -> list[str]:
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with zf.open(member) as src, open(target, "wb") as dst:
                 dst.write(src.read())
-            if member.startswith("streams/"):
+            if parts[0] == "streams":
                 stubs.append(parts[1])
+    if legacy:
+        migrate.run()
+    streams._invalidate()
     return sorted(set(stubs))
 
 

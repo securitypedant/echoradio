@@ -1,146 +1,109 @@
 {% extends "base.html" %}
-{% block title %}{{ 'Edit' if mode == 'edit' else 'Add' }} stream · Echo Radio{% endblock %}
+{% set titles = {'new': 'Add a stream', 'edit': 'Edit stream', 'station': 'Edit station'} %}
+{% block title %}{{ titles[mode] }} · Echo Radio{% endblock %}
 {% block content %}
+{# One form, three uses. "new": a stream of a new station (station part + stream part) or of an
+   existing one (stream part only). "edit": a stream's own settings. "station": a station's.
+   Both parts are always rendered (the script needs the fields); the part that does not apply is hidden. #}
+{% set station_hidden = mode == 'edit' or (mode == 'new' and station.slug) %}
 <div class="row justify-content-center">
   <div class="col-lg-9 col-xl-8">
+    {% if mode == 'station' %}
+    <a href="{{ url_for('stations_page') }}" class="btn btn-link px-0 mb-2"><i class="bi bi-arrow-left"></i> Back to stations</a>
+    {% else %}
     <a href="{{ url_for('home') }}" class="btn btn-link px-0 mb-2"><i class="bi bi-arrow-left"></i> Back to streams</a>
+    {% endif %}
     <div class="card shadow-sm">
       <div class="card-body p-4">
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
-          <h1 class="h4 mb-0">{{ 'Edit stream' if mode == 'edit' else 'Add a stream' }}</h1>
-          <button type="button" class="btn btn-outline-primary" data-bs-toggle="modal" data-bs-target="#directoryModal"><i class="bi bi-search me-1"></i>Browse stations</button>
+          <h1 class="h4 mb-0">{{ titles[mode] }}</h1>
+          {% if mode == 'new' %}<button type="button" class="btn btn-outline-primary station-part {% if station_hidden %}d-none{% endif %}" data-bs-toggle="modal" data-bs-target="#directoryModal"><i class="bi bi-search me-1"></i>Browse stations</button>{% endif %}
         </div>
-        <form method="post" id="streamForm" novalidate>
+        <form method="post" id="streamForm" novalidate data-mode="{{ mode }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
+          {% if mode == 'new' and stations %}
+          <div class="mb-4">
+            <label for="station" class="form-label">Station</label>
+            <select class="form-select" id="station" name="station">
+              <option value="" {% if not station.slug %}selected{% endif %}>A new station</option>
+              {% for st in stations %}
+              <option value="{{ st.slug }}" data-url="{{ st.url }}" data-tz="{{ st.timezone }}" data-name="{{ st.name }}"
+                      {% if station.slug == st.slug %}selected{% endif %}>{{ st.name }} (already recorded)</option>
+              {% endfor %}
+            </select>
+            <div class="form-text" id="stationHelp">The same station in another timezone? Pick it here: it is recorded once, however many timezones play it.</div>
+          </div>
+          {% endif %}
+
+          {% if mode == 'edit' %}
+          <div class="alert alert-secondary d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <div>
+              <div class="fw-semibold"><i class="bi bi-broadcast-pin me-1"></i>{{ station.name }}</div>
+              <div class="small text-body-secondary">The station's address, timezone, quality, artwork and programme guide are set on the station{% if siblings %} and shared with {{ siblings|map(attribute='name')|join(', ') }}{% endif %}.</div>
+            </div>
+            <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('station_edit', slug=station.slug) }}"><i class="bi bi-pencil me-1"></i>Edit station</a>
+          </div>
+          {% endif %}
+
+          {# ------------------------------------------------ station part #}
+          <div class="station-part {% if station_hidden %}d-none{% endif %}">
           <div class="row g-3">
             <div class="col-md-5">
-              <label for="stream_name" class="form-label">Name</label>
-              <input type="text" class="form-control" id="stream_name" name="stream_name" maxlength="80" required
-                     value="{{ stream.name or '' }}" placeholder="BBC Radio 2">
+              <label for="station_name" class="form-label">Station name</label>
+              <input type="text" class="form-control" id="station_name" name="station_name" maxlength="80"
+                     value="{{ station.name or '' }}" placeholder="BBC Radio 2">
             </div>
             <div class="col-md-7">
               <label for="stream_url" class="form-label">Stream URL</label>
               <div class="input-group">
-                <input type="url" class="form-control" id="stream_url" name="stream_url" required
-                       value="{{ stream.url or '' }}" placeholder="https://… (MP3, AAC or HLS .m3u8)">
+                <input type="url" class="form-control" id="stream_url" name="stream_url"
+                       value="{{ station.url or '' }}" placeholder="https://… (MP3, AAC or HLS .m3u8)">
                 <button class="btn btn-outline-secondary" type="button" id="testUrl"><i class="bi bi-plug"></i> Test</button>
               </div>
               <div class="form-text" id="testUrlResult">Any URL VLC can play usually works: MP3/AAC streams or HLS playlists.</div>
             </div>
-            {% if recorders %}
-            <div class="col-12">
-              <label for="record_from" class="form-label">Recording</label>
-              <select class="form-select" id="record_from" name="record_from" {% if has_followers %}disabled{% endif %}>
-                <option value="" {% if not stream.record_from %}selected{% endif %}>Record this station</option>
-                {% for r in recorders %}
-                <option value="{{ r.stub }}" data-url="{{ r.url }}" data-tz="{{ r.source_timezone }}" data-bitrate="{{ r.bitrate }}" data-mode="{{ r.recording_mode }}" data-name="{{ r.name }}"
-                        {% if stream.record_from == r.stub %}selected{% endif %}>Share the recording of “{{ r.name }}”</option>
+            <div class="col-md-6">
+              <label for="source_tz" class="form-label"><i class="bi bi-broadcast-pin me-1"></i>Station timezone</label>
+              <select id="source_tz" name="source_tz" class="form-select" placeholder="Search a city…">
+                <option value="">Search a city…</option>
+                {% for region, zones in timezones.items() %}
+                <optgroup label="{{ region }}">
+                  {% for tz in zones %}<option value="{{ tz }}" {% if station.timezone == tz %}selected{% endif %}>{{ tz|tz_option }}</option>{% endfor %}
+                </optgroup>
                 {% endfor %}
               </select>
-              <div class="form-text" id="recordFromHelp">
-                {% if has_followers %}Other streams share this stream's recording, so it keeps recording.
-                {% else %}The same station in another timezone? Share an existing stream's recording instead of recording it again: it costs no extra download, disk or encoding, only the MP3 relay for this timezone.{% endif %}
-              </div>
             </div>
-            {% endif %}
-            <div class="col-md-7">
+            <div class="col-md-6">
               <label for="stream_description" class="form-label">Description <span class="text-body-secondary">(optional)</span></label>
               <input type="text" class="form-control" id="stream_description" name="stream_description" maxlength="200"
-                     value="{{ stream.description or '' }}" placeholder="The UK's most listened-to station">
-            </div>
-            <div class="col-md-5">
-              <label for="stream_mount" class="form-label">URL name <span class="text-body-secondary">(optional)</span></label>
-              <div class="input-group">
-                <span class="input-group-text">/listen/</span>
-                <input type="text" class="form-control" id="stream_mount" name="stream_mount" maxlength="41" pattern="[a-z0-9][a-z0-9_-]*"
-                       value="{{ stream.mount if stream.mount and stream.mount != stream.stub else '' }}" placeholder="{{ stream.stub or 'from the name' }}">
-              </div>
-              <div class="form-text">Lowercase letters, digits, dashes. Used in the MP3, HLS and player links.</div>
+                     value="{{ station.description or '' }}" placeholder="The UK's most listened-to station">
             </div>
             <div class="col-12">
               <label for="artwork_url" class="form-label">Artwork <span class="text-body-secondary">(optional image URL)</span></label>
               <div class="d-flex gap-2 align-items-center">
-                <img id="artworkPreview" src="{{ stream.artwork_url or '' }}" alt="" class="artwork-preview {% if not stream.artwork_url %}d-none{% endif %}">
+                <img id="artworkPreview" src="{{ station.artwork_url or '' }}" alt="" class="artwork-preview {% if not station.artwork_url %}d-none{% endif %}">
                 <input type="url" class="form-control" id="artwork_url" name="artwork_url" maxlength="500"
-                       value="{{ stream.artwork_url or '' }}" placeholder="https://… station logo (shown on cards, the player and the lock screen)">
+                       value="{{ station.artwork_url or '' }}" placeholder="https://… station logo (shown on cards, the player and the lock screen)">
               </div>
               <div class="form-text">Internet radio streams cannot carry images, so radios use their own directories for logos; the web player and phone lock screen use this one.</div>
-            </div>
-          </div>
-
-          <hr class="my-4">
-
-          <div class="row g-3">
-            <div class="col-md-6">
-              <label for="source_tz" class="form-label"><i class="bi bi-broadcast-pin me-1"></i>Station timezone</label>
-              <select id="source_tz" name="source_tz" class="form-select" required placeholder="Search a city…">
-                <option value="">Search a city…</option>
-                {% for region, zones in timezones.items() %}
-                <optgroup label="{{ region }}">
-                  {% for tz in zones %}<option value="{{ tz }}" {% if stream.source_timezone == tz %}selected{% endif %}>{{ tz|tz_option }}</option>{% endfor %}
-                </optgroup>
-                {% endfor %}
-              </select>
-            </div>
-            <div class="col-md-6">
-              <label for="target_tz" class="form-label"><i class="bi bi-house-door me-1"></i>Your timezone</label>
-              <select id="target_tz" name="target_tz" class="form-select" required placeholder="Search a city…">
-                <option value="">Search a city…</option>
-                {% for region, zones in timezones.items() %}
-                <optgroup label="{{ region }}">
-                  {% for tz in zones %}<option value="{{ tz }}" {% if stream.target_timezone == tz %}selected{% endif %}>{{ tz|tz_option }}</option>{% endfor %}
-                </optgroup>
-                {% endfor %}
-              </select>
-              <div class="form-text"><button type="button" class="btn btn-link btn-sm p-0" id="useMyTz">Use this device's timezone</button></div>
-            </div>
-            <div class="col-12">
-              <div class="alert alert-info d-flex gap-3 align-items-center mb-0" id="delayPreview" role="status">
-                <i class="bi bi-clock-history fs-4"></i>
-                <div id="delayPreviewText">Pick both timezones to see the delay.</div>
-              </div>
-            </div>
-          </div>
-
-          <hr class="my-4">
-
-          <div class="row g-3">
-            <div class="col-md-7">
-              <label class="form-label d-block">When nothing was recorded, play</label>
-              {% for key, label in backup_kinds.items() %}
-              <div class="form-check form-check-inline">
-                <input class="form-check-input" type="radio" name="backup_track" id="backup_{{ key }}" value="{{ key }}"
-                       {% if (stream.backup_track or 'birdsong') == key %}checked{% endif %}>
-                <label class="form-check-label" for="backup_{{ key }}">{{ label }}
-                  {% if key in ('birdsong', 'voice') %}<button type="button" class="btn btn-link btn-sm p-0 ms-1 preview-audio" data-src="{{ url_for('fallback_preview', kind=key) }}" title="Preview"><i class="bi bi-volume-up"></i></button>{% endif %}
-                </label>
-              </div>
-              {% endfor %}
-              <div class="form-text">Used for gaps while the buffer fills, or when the station was unreachable. “Live stream” plays the station live instead.</div>
             </div>
             <div class="col-md-5">
               <label for="bitrate" class="form-label">Recording quality</label>
               <select class="form-select" id="bitrate" name="bitrate">
-                {% for b in bitrates %}<option value="{{ b }}" {% if (stream.bitrate or '128k') == b %}selected{% endif %}>AAC {{ b[:-1] }} kbit/s{% if b == '128k' %} (recommended){% endif %}</option>{% endfor %}
+                {% for b in bitrates %}<option value="{{ b }}" {% if (station.bitrate or '128k') == b %}selected{% endif %}>AAC {{ b[:-1] }} kbit/s{% if b == '128k' %} (recommended){% endif %}</option>{% endfor %}
               </select>
               <div class="form-text">About <span id="diskEstimate">57</span> MB per hour on disk.</div>
             </div>
-            <div class="col-12">
+            <div class="col-md-7">
               <label for="recording_mode" class="form-label">Recording mode</label>
               <select class="form-select" id="recording_mode" name="recording_mode">
-                <option value="aac" {% if (stream.recording_mode or 'aac') == 'aac' %}selected{% endif %}>Re-encode to AAC (recommended; works with any source)</option>
-                <option value="copy" {% if stream.recording_mode == 'copy' %}selected{% endif %}>Copy the source audio as-is (experimental; AAC sources only)</option>
+                <option value="aac" {% if (station.recording_mode or 'aac') == 'aac' %}selected{% endif %}>Re-encode to AAC (recommended; works with any source)</option>
+                <option value="copy" {% if station.recording_mode == 'copy' %}selected{% endif %}>Copy the source audio as-is (experimental; AAC sources only)</option>
               </select>
-              <div class="form-text">Copy mode skips the encoder, saving CPU and avoiding a generation loss, but only works when the source already sends AAC (most HLS stations). With an MP3 source the stream will not play on Safari or Sonos. The quality setting above is ignored in copy mode.</div>
             </div>
-            <div class="col-12">
-              <div class="form-check form-switch">
-                <input class="form-check-input" type="checkbox" role="switch" id="mp3_relay" name="mp3_relay" value="1"
-                       {% if stream.mp3_relay is not defined or stream.mp3_relay %}checked{% endif %}>
-                <label class="form-check-label" for="mp3_relay">MP3 stream for radios, smart speakers and car apps</label>
-              </div>
-              <div class="form-text">A plain MP3 address (/listen/…) that any internet radio can play. It is re-encoded around the clock, so switch it off if you only listen in the web player or with the HLS link (which also works in VLC, Safari and Sonos).</div>
+            <div class="col-12 mt-1">
+              <div class="form-text">Copy mode skips the encoder, saving CPU and avoiding a generation loss, but only works when the source already sends AAC (most HLS stations). With an MP3 source the stream will not play on Safari or Sonos. The quality setting is ignored in copy mode.</div>
             </div>
           </div>
 
@@ -171,12 +134,87 @@
               <input type="hidden" name="manual_schedule" id="manual_schedule" value="{{ guide.manual|tojson|forceescape }}">
             </div>
           </div>
+          </div>
+
+          {# ------------------------------------------------- stream part #}
+          <div class="stream-part {% if mode == 'station' %}d-none{% endif %}">
+          <hr class="my-4 station-part {% if station_hidden %}d-none{% endif %}">
+          <div class="row g-3">
+            <div class="col-md-6">
+              <label for="target_tz" class="form-label"><i class="bi bi-house-door me-1"></i>Your timezone</label>
+              <select id="target_tz" name="target_tz" class="form-select" placeholder="Search a city…">
+                <option value="">Search a city…</option>
+                {% for region, zones in timezones.items() %}
+                <optgroup label="{{ region }}">
+                  {% for tz in zones %}<option value="{{ tz }}" {% if stream.target_timezone == tz %}selected{% endif %}>{{ tz|tz_option }}</option>{% endfor %}
+                </optgroup>
+                {% endfor %}
+              </select>
+              <div class="form-text"><button type="button" class="btn btn-link btn-sm p-0" id="useMyTz">Use this device's timezone</button></div>
+            </div>
+            <div class="col-md-6">
+              <label for="stream_name" class="form-label">Stream name <span class="text-body-secondary">(optional)</span></label>
+              <input type="text" class="form-control" id="stream_name" name="stream_name" maxlength="80"
+                     value="{{ stream.name or '' }}" placeholder="Station and city, e.g. BBC Radio 2 - Vancouver">
+              <div class="form-text">Shown on the card, in the player and on radios.</div>
+            </div>
+            <div class="col-12">
+              <div class="alert alert-info d-flex gap-3 align-items-center mb-0" id="delayPreview" role="status">
+                <i class="bi bi-clock-history fs-4"></i>
+                <div id="delayPreviewText">Pick both timezones to see the delay.</div>
+              </div>
+            </div>
+            <div class="col-md-7">
+              <label class="form-label d-block">When nothing was recorded, play</label>
+              {% for key, label in backup_kinds.items() %}
+              <div class="form-check form-check-inline">
+                <input class="form-check-input" type="radio" name="backup_track" id="backup_{{ key }}" value="{{ key }}"
+                       {% if (stream.backup_track or 'birdsong') == key %}checked{% endif %}>
+                <label class="form-check-label" for="backup_{{ key }}">{{ label }}
+                  {% if key in ('birdsong', 'voice') %}<button type="button" class="btn btn-link btn-sm p-0 ms-1 preview-audio" data-src="{{ url_for('fallback_preview', kind=key) }}" title="Preview"><i class="bi bi-volume-up"></i></button>{% endif %}
+                </label>
+              </div>
+              {% endfor %}
+              <div class="form-text">Used for gaps while the buffer fills, or when the station was unreachable. “Live stream” plays the station live instead.</div>
+            </div>
+            <div class="col-md-5">
+              <label for="stream_mount" class="form-label">URL name <span class="text-body-secondary">(optional)</span></label>
+              <div class="input-group">
+                <span class="input-group-text">/listen/</span>
+                <input type="text" class="form-control" id="stream_mount" name="stream_mount" maxlength="41" pattern="[a-z0-9][a-z0-9_-]*"
+                       value="{{ stream.mount if stream.mount and stream.mount != stream.stub else '' }}" placeholder="{{ stream.stub or 'from the name' }}">
+              </div>
+              <div class="form-text">Lowercase letters, digits, dashes. Used in the MP3, HLS and player links.</div>
+            </div>
+            <div class="col-12">
+              <div class="form-check form-switch">
+                <input class="form-check-input" type="checkbox" role="switch" id="mp3_relay" name="mp3_relay" value="1"
+                       {% if stream.mp3_relay is not defined or stream.mp3_relay %}checked{% endif %}>
+                <label class="form-check-label" for="mp3_relay">MP3 stream for radios, smart speakers and car apps</label>
+              </div>
+              <div class="form-text">A plain MP3 address (/listen/…) that any internet radio can play. It is re-encoded around the clock, so switch it off if you only listen in the web player or with the HLS link (which also works in VLC, Safari and Sonos).</div>
+            </div>
+          </div>
+          </div>
+
+          {% if mode == 'station' %}
+          <hr class="my-4">
+          <h2 class="h6 text-uppercase text-body-secondary">Streams of this station</h2>
+          <div class="list-group list-group-flush mb-2">
+            {% for m in siblings %}
+            <a class="list-group-item list-group-item-action d-flex justify-content-between px-0" href="{{ url_for('stream_edit', stub=m.stub) }}">
+              <span>{{ m.name }}</span><span class="text-body-secondary small">{{ m.target_timezone|tz_option }}</span>
+            </a>
+            {% endfor %}
+          </div>
+          <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('stream_new', station=station.slug) }}"><i class="bi bi-plus-lg me-1"></i>Add a timezone</a>
+          {% endif %}
 
           <div class="d-flex gap-2 mt-4">
-            <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg me-1"></i>{{ 'Save changes' if mode == 'edit' else 'Add stream' }}</button>
-            <a href="{{ url_for('home') }}" class="btn btn-outline-secondary">Cancel</a>
+            <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg me-1"></i>{{ 'Add stream' if mode == 'new' else 'Save changes' }}</button>
+            <a href="{{ url_for('stations_page') if mode == 'station' else url_for('home') }}" class="btn btn-outline-secondary">Cancel</a>
           </div>
-          {% if mode == 'new' %}<div class="form-text mt-3">Creating a stream prepares its fallback audio, which takes a few seconds.</div>{% endif %}
+          {% if mode == 'station' %}<div class="form-text mt-3">Saving restarts the recorders: a gap of a few seconds on every stream.</div>{% endif %}
         </form>
       </div>
     </div>

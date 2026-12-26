@@ -12,7 +12,7 @@ Providers (see docs/schedule-feeds.md for the research behind them):
 * ``rte``      – RTÉ Ireland (``radio1``, ``2fm``, ``lyricfm``, ``rnag``).
 * ``manual``   – a weekly schedule entered in the stream form.
 
-Schedule settings live in <stream>/schedule.json:
+Schedule settings live in <station>/schedule.json:
 ``{"provider": "...", "service": "...", "manual": [{"days": [0..6], "start": "06:30", "end": "09:30",
 "title": "...", "subtitle": "..."}]}``.
 
@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 
 from mods import streams
 
-USER_AGENT = "EchoRadio/2.3 (+https://github.com/securitypedant/echoradio)"
+USER_AGENT = "EchoRadio/3.0 (+https://github.com/securitypedant/echoradio)"
 PROVIDERS = ("none", "bbc", "kexp", "bauer", "radiodns", "orf", "abc", "rte", "manual")
 PROVIDER_LABELS = {
     "none": "None",
@@ -147,13 +147,14 @@ def _fill_ends(items: list[dict], default_len: float = 3 * 3600) -> list[dict]:
 
 
 # --------------------------------------------------------------- settings
-def path_for(stub: str) -> str:
-    return os.path.join(streams.stream_dir(stub), "schedule.json")
+def path_for(slug: str) -> str:
+    return os.path.join(streams.station_dir(slug), "schedule.json")
 
 
-def load_settings(stub: str) -> dict:
+def load_settings(slug: str) -> dict:
+    """A station's guide settings."""
     try:
-        with open(path_for(stub), encoding="utf-8") as fh:
+        with open(path_for(slug), encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
         data = {}
@@ -166,22 +167,16 @@ def load_settings(stub: str) -> dict:
 
 
 def settings_for(meta: dict) -> dict:
-    """The guide a stream shows. The guide belongs to the station, so a stream sharing a recording
-    uses the recording stream's guide; its own only counts while that one has none."""
-    leader = meta.get("record_from")
-    if leader:
-        settings = load_settings(leader)
-        if settings["provider"] != "none":
-            return settings
-    return load_settings(meta["stub"])
+    """The guide a stream shows: its station's."""
+    return load_settings(meta["station"])
 
 
-def save_settings(stub: str, settings: dict) -> None:
-    os.makedirs(streams.stream_dir(stub), exist_ok=True)
-    tmp = path_for(stub) + ".tmp"
+def save_settings(slug: str, settings: dict) -> None:
+    os.makedirs(streams.station_dir(slug), exist_ok=True)
+    tmp = path_for(slug) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(settings, fh, indent=2)
-    os.replace(tmp, path_for(stub))
+    os.replace(tmp, path_for(slug))
 
 
 def valid_service(provider: str, service: str) -> bool:

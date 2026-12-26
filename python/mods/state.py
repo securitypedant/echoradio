@@ -40,11 +40,11 @@ def hls_listeners(stub: str) -> int:
 
 def index_for(meta: dict) -> hls.SegmentIndex:
     stub = meta["stub"]
-    owns = not streams.is_shared(meta)
+    # Every stream of a station reads the same segment files; only one index deletes old ones.
+    owns = streams.owner_stub(meta["station"]) == stub
     with _indexes_lock:
         idx = _indexes.get(stub)
         if idx is None or idx.owns_files != owns:
-            # A stream sharing another's recording reads the same files but never deletes them.
             idx = hls.SegmentIndex(streams.stream_dir(stub), meta["timeline_origin"], owns_files=owns)
             _indexes[stub] = idx
         return idx
@@ -123,20 +123,16 @@ def stream_state(meta: dict, now: datetime | None = None, stats: dict | None = N
         status, status_text = "source_down", "Liquidsoap not running"
     else:
         status, status_text = "source_down", "Source unavailable"
-    shared_from = None
-    if streams.is_shared(meta):
-        leader = streams.load_metadata(meta["record_from"]) or {"stub": meta["record_from"], "name": meta["record_from"]}
-        shared_from = {"stub": leader["stub"], "name": leader["name"]}
-        if running and not recording and leader.get("status") != "RUNNING":
-            status_text = f"Recording off on “{leader['name']}”"
-    shared_by = [m["name"] for m in streams.followers_of(stub)] if not shared_from else []
+    if status == "stopped" and meta.get("enabled") and not meta.get("station_enabled"):
+        status_text = "Station off"
+    siblings = [{"stub": m["stub"], "name": m["name"]} for m in streams.streams_of(meta["station"]) if m["stub"] != stub]
     info = delay_info(meta, now)
     instant = info["source_instant"]
     kind = meta.get("backup_track", "birdsong")
     playing = idx.entries_between(kind, instant - 12.0, instant + 0.01, live_shift(meta, now))
     playing_kind = playing[-1].kind if playing else None
     coverage = idx.coverage(now_ts - 24 * 3600, now_ts, 3600.0)
-    song = songlog.song_at(stub, instant) if playing_kind == "rec" else None
+    song = songlog.song_at(meta["station"], instant) if playing_kind == "rec" else None
     try:
         prog = guide.programme_at(meta, instant)
         if song is None and playing_kind == "rec":
@@ -153,12 +149,12 @@ def stream_state(meta: dict, now: datetime | None = None, stats: dict | None = N
         if oldest is None or now_ts - oldest < LIVE_LAG_SECONDS + 15:
             fill_label = "No recording yet · live station in about a minute"
     return {
-        **streams.with_station(meta),
+        **meta,
         "status": status,
         "status_text": status_text,
         "process_state": proc.get("statename", "UNKNOWN"),   # liquidsoap's (all streams share it)
-        "enabled": meta.get("status") == "RUNNING",          # the stream's own on/off switch
-        "uptime": supervisor.uptime_text(proc) if running and not proc.get("idle") else "",
+        "enabled": bool(meta.get("enabled")),                # the stream's own on/off switch
+        "uptime": supervisor.uptime_text(proc) if running else "",
         "recording": recording,
         "newest_segment_age": (now_ts - newest) if newest is not None else None,
         "playing_kind": playing_kind,          # "rec", "fill" or None
@@ -171,8 +167,7 @@ def stream_state(meta: dict, now: datetime | None = None, stats: dict | None = N
         "listeners_hls": hls_listeners(stub),
         "listeners": mount.get("listeners", 0) + hls_listeners(stub),
         "backup_label": backup_label,
-        "shared_from": shared_from,            # {"stub", "name"} of the stream whose recording this plays
-        "shared_by": shared_by,                # names of streams playing this stream's recording
+        "siblings": siblings,                  # the station's other streams: [{"stub", "name"}]
         "fill_label": fill_label,
         **info,
     }
@@ -205,9 +200,9 @@ def prune_all(retention_hours: int) -> None:
         try:
             idx = index_for(meta)
             removed = idx.prune(cutoff, meta.get("backup_track", "birdsong"), live_shift(meta))
-            if not streams.is_shared(meta):
-                songlog.prune(meta["stub"], cutoff)
-            markers.prune(meta["stub"], cutoff)
+            if idx.owns_files:   # once per station
+                songlog.prune(meta["station"], cutoff)
+                markers.prune(meta["station"], cutoff)
             health.record_completed_hours(meta, idx)
             if removed:
                 logger.info("Pruned %d segments from %s", removed, meta["stub"])
@@ -277,7 +272,7 @@ def now_playing_title(meta: dict, now: datetime | None = None) -> str:
             return f"Live now - recording for {info['aired_at']} {city} time"
         return f"{streams.BACKUP_KINDS.get(kind, kind)} - buffer filling"
     base = f"{info['aired_at']} {city} time"
-    song = songlog.song_at(meta["stub"], instant)
+    song = songlog.song_at(meta["station"], instant)
     try:
         if not song:
             song = guide.external_song_at(meta, instant)
@@ -315,13 +310,13 @@ def stream_resources(meta: dict, procs: dict, mounts: dict) -> dict:
         problems.append("no segment in the last %d s" % RECORDING_FRESH_SECONDS)
     if running and mp3 and not relay:
         problems.append("MP3 relay not connected to Icecast")
-    failure = engine.failed_streams().get(stub) if enabled else None
+    failure = engine.failure_for(meta) if enabled else None
     if failure:
         problems.insert(0, "stopped by an error; liquidsoap restarts to recover")
     return {
         "stub": stub, "name": meta["name"], "mount": mount, "enabled": enabled,
-        "recording_mode": "shared" if streams.is_shared(meta) else meta.get("recording_mode", "aac"),
-        "record_from": meta.get("record_from") or "",
+        "recording_mode": meta.get("recording_mode", "aac"),
+        "station": meta["station"], "station_name": meta["station_name"],
         "process": proc.get("statename", "UNKNOWN"),
         "recording": recording, "last_segment_age": round(age, 1) if age is not None else None,
         "mp3_relay": mp3, "relay_connected": relay, "listeners_mp3": mounts.get(mount, {}).get("listeners", 0),

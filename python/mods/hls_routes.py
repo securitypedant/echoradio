@@ -119,7 +119,7 @@ def fallback_segment(stub: str, kind: str, name: str):
     meta = _meta_or_404(stub)
     if kind not in hls.FALLBACK_KINDS or not hls._FALLBACK_RE.match(name):
         abort(404)
-    directory = streams.fallback_dir(meta["stub"], kind)
+    directory = streams.fallback_dir(meta["station"], kind)
     resp = send_from_directory(directory, name, mimetype="video/mp2t", conditional=True)
     resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     resp.headers["Access-Control-Allow-Origin"] = "*"

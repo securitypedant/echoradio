@@ -6,7 +6,7 @@ import os
 from flask import Flask
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-VERSION = "2.3.0"
+VERSION = "3.0.0"
 
 
 def create_app() -> Flask:
@@ -97,7 +97,7 @@ def create_app() -> Flask:
         # long type-check never holds up the web worker.
         n = len(engine.active())
         if n:
-            logger.info("Starting liquidsoap for %d streams", n)
+            logger.info("Starting liquidsoap for %d stations", n)
             engine.apply(log=logger.info, delay=0.5)
         engine.start_watchdog(log=logger.warning)
     return app

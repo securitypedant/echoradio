@@ -18,6 +18,10 @@ def register_routes(app) -> None:
     add("/fallback-audio/<kind>", "fallback_preview", extras.fallback_preview)
 
     # Streams
+    add("/stations", "stations_page", views.stations_page)
+    add("/stations/<slug>/edit", "station_edit", views.station_edit, methods=["GET", "POST"])
+    add("/stations/<slug>/delete", "station_delete", views.station_delete, methods=["POST"])
+    add("/stations/<slug>/<action>", "station_power", views.station_power, methods=["POST"])
     add("/streams/new", "stream_new", views.stream_new, methods=["GET", "POST"])
     add("/streams/<stub>", "stream_detail", views.stream_detail)
     add("/streams/<stub>/card", "stream_card", views.stream_card)
