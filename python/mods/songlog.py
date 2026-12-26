@@ -1,4 +1,5 @@
-"""Time-shifted song metadata: reads the per-stream events.log written by liquidsoap."""
+"""Time-shifted song metadata: reads the per-station events.log written by liquidsoap. The
+functions take the station's slug."""
 from __future__ import annotations
 
 import bisect
@@ -13,7 +14,7 @@ _lock = threading.Lock()
 
 
 def path_for(stub: str) -> str:
-    return os.path.join(streams.stream_dir(stub), "events.log")
+    return os.path.join(streams.station_dir(stub), "events.log")
 
 
 def _load(stub: str) -> tuple[list[float], list[str]]:

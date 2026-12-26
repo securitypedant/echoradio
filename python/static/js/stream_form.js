@@ -141,7 +141,7 @@
 
   function pick(st) {
     const set = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = v; };
-    set('stream_name', st.name);
+    set('station_name', st.name);
     set('stream_url', st.url);
     const desc = document.getElementById('stream_description');
     if (desc && !desc.value) desc.value = (st.description || '').slice(0, 200);
@@ -151,7 +151,7 @@
     if (art && st.favicon) { art.value = st.favicon; art.dispatchEvent(new Event('input')); }
     bootstrap.Modal.getOrCreateInstance(modalEl).hide();
     showToast('Filled in “' + st.name + '”' + (st.timezone ? ' (station timezone ' + st.timezone + ')' : ' — pick the station timezone'), 'success');
-    document.getElementById('stream_name').focus();
+    document.getElementById('station_name').focus();
   }
 
   input.addEventListener('input', () => { clearTimeout(debounce); debounce = setTimeout(() => search(input.value.trim()), 250); });
@@ -247,58 +247,50 @@
   sync(); render();
 })();
 
-/* Shared recording: lock the recording's fields to the chosen stream, and suggest sharing when the
-   URL is one that another stream already records. */
+/* Adding a stream: "a new station" shows the station part of the form; an existing station hides it
+   (the stream then only needs its own settings). Entering a URL that a station already records
+   suggests that station. */
 (function () {
   'use strict';
-  const sel = document.getElementById('record_from');
-  if (!sel || sel.disabled) return;
+  const sel = document.getElementById('station');
+  if (!sel) return;
   const url = document.getElementById('stream_url');
-  const testBtn = document.getElementById('testUrl');
   const src = document.getElementById('source_tz');
-  const bitrate = document.getElementById('bitrate');
-  const mode = document.getElementById('recording_mode');
-  const help = document.getElementById('recordFromHelp');
+  const help = document.getElementById('stationHelp');
   const defaultHelp = help.innerHTML;
-  const own = { url: url.value, tz: src.value, bitrate: bitrate.value, mode: mode.value };
-  const isNew = location.pathname.endsWith('/new');
+  let ownTz = sel.value ? '' : src.value;
 
   function apply() {
     const opt = sel.selectedOptions[0];
-    const shared = !!sel.value;
-    if (shared) {
-      url.value = opt.dataset.url;
-      if (src.tomselect) { src.tomselect.setValue(opt.dataset.tz); src.tomselect.disable(); }
-      bitrate.value = opt.dataset.bitrate;
-      mode.value = opt.dataset.mode;
-      bitrate.dispatchEvent(new Event('change'));
-      help.innerHTML = 'Plays the recording of “' + opt.dataset.name.replace(/[<>&]/g, '') + '”: station, timezone, quality and programme guide follow that stream, and its description and artwork are used where you leave them blank here. Only the MP3 relay for this timezone runs for this one.';
+    const existing = !!sel.value;
+    document.querySelectorAll('.station-part').forEach((el) => el.classList.toggle('d-none', existing));
+    if (existing) {
+      // The delay preview reads the station timezone from the (now hidden) picker.
+      if (src.tomselect) src.tomselect.setValue(opt.dataset.tz); else src.value = opt.dataset.tz;
+      help.textContent = '“' + opt.dataset.name + '” is already recorded: this adds another timezone to play it in. Its address, quality, artwork and programme guide are the station\'s.';
     } else {
-      if (src.tomselect) src.tomselect.enable();
+      if (src.tomselect) src.tomselect.setValue(ownTz || '');
       help.innerHTML = defaultHelp;
     }
-    [url, testBtn, bitrate, mode].forEach((el) => { el.disabled = shared; });
   }
 
   function suggest() {
-    if (sel.value || !isNew) return;
+    if (sel.value) return;
     const v = url.value.trim();
     const match = Array.from(sel.options).find((o) => o.dataset.url && o.dataset.url === v);
     if (match) {
       sel.value = match.value;
       apply();
-      if (window.showToast) showToast('“' + match.dataset.name + '” already records this station, so this stream will share its recording. Choose “Record this station” to record it again.', 'info');
+      if (window.showToast) showToast('“' + match.dataset.name + '” already records this address, so the stream is added to that station. Choose “A new station” to record it separately.', 'info');
     }
   }
 
-  sel.addEventListener('change', () => {
-    if (!sel.value) { url.value = own.url; bitrate.value = own.bitrate; mode.value = own.mode; if (src.tomselect && own.tz) src.tomselect.setValue(own.tz); }
-    apply();
-  });
+  src.addEventListener('change', () => { if (!sel.value) ownTz = src.value; });
+  sel.addEventListener('change', apply);
   url.addEventListener('change', suggest);
   url.addEventListener('input', suggest);
   // The station browser sets the URL directly; check after it closes.
   const modal = document.getElementById('directoryModal');
   if (modal) modal.addEventListener('hidden.bs.modal', suggest);
-  apply();
+  if (sel.value) apply();
 })();

@@ -12,6 +12,7 @@ from zoneinfo import available_timezones
 from flask import (Response, abort, current_app, flash, redirect, render_template, request, send_file,
                    session, url_for)
 
+import delay as delay_mod
 from mods import backups, disk, engine, guide, health, icecast, state, stationsfile, streams, supervisor
 from mods.auth import auth_required, hash_password, is_admin
 from mods.config import (Config, load_server_config, save_server_config, generate_password, new_server_config,
@@ -97,7 +98,7 @@ def stream_log(stub: str):
     except ValueError:
         lines = 200
     meta = _meta_or_404(stub)
-    return Response(engine.stream_log(meta["stub"], lines), mimetype="text/plain")
+    return Response(engine.stream_log(meta["stub"], lines, station=meta["station"]), mimetype="text/plain")
 
 
 def _tail(path: str, lines: int) -> str:
@@ -158,61 +159,60 @@ def server_log(name: str):
     return Response(text, mimetype="text/plain", headers={"Cache-Control": "no-store"})
 
 
-# ------------------------------------------------------------ stream forms
+# ------------------------------------------------------- stream and station forms
+def _parse_station_form(form) -> tuple[dict, list[str]]:
+    """The station part of a form: what is recorded."""
+    errors: list[str] = []
+    name = (form.get("station_name") or "").strip()[:80]
+    url = (form.get("stream_url") or "").strip()
+    artwork = (form.get("artwork_url") or "").strip()[:500]
+    source_tz = form.get("source_tz") or ""
+    bitrate = form.get("bitrate") or Config.DEFAULT_BITRATE
+    recording_mode = form.get("recording_mode") or "aac"
+    if not name or not streams.make_stub(name).strip():
+        errors.append("Give the station a name.")
+    if not url.lower().startswith(("http://", "https://")):
+        errors.append("The stream URL must start with http:// or https://.")
+    if source_tz not in available_timezones():
+        errors.append("Choose the station's timezone.")
+    if bitrate not in streams.BITRATES:
+        errors.append("Unknown bitrate.")
+    if artwork and not artwork.lower().startswith(("http://", "https://")):
+        errors.append("Artwork must be an http(s) image URL.")
+    if recording_mode not in ("aac", "copy"):
+        errors.append("Unknown recording mode.")
+    fields = {"name": name, "url": url, "timezone": source_tz,
+              "description": (form.get("stream_description") or "").strip()[:200], "artwork_url": artwork,
+              "bitrate": bitrate, "recording_mode": recording_mode}
+    return fields, errors
+
+
 def _parse_stream_form(form, exclude_stub: str | None = None) -> tuple[dict, list[str]]:
+    """The stream part of a form: where and how a station is played."""
     errors: list[str] = []
     name = (form.get("stream_name") or "").strip()[:80]
     mount = (form.get("stream_mount") or "").strip().lower()
-    artwork = (form.get("artwork_url") or "").strip()[:500]
-    recording_mode = form.get("recording_mode") or "aac"
-    url = (form.get("stream_url") or "").strip()
-    description = (form.get("stream_description") or "").strip()[:200]
-    source_tz = form.get("source_tz") or ""
     target_tz = form.get("target_tz") or ""
     backup = form.get("backup_track") or "birdsong"
-    bitrate = form.get("bitrate") or Config.DEFAULT_BITRATE
-    record_from = (form.get("record_from") or "").strip()
-    if record_from:
-        leader = streams.load_metadata(record_from) if streams.STUB_RE.match(record_from) else None
-        if leader is None or streams.is_shared(leader) or record_from == exclude_stub:
-            errors.append("Choose a stream that records for itself to share its recording.")
-            record_from = ""
-        elif exclude_stub and streams.followers_of(exclude_stub):
-            errors.append("Other streams share this stream's recording, so it has to keep recording.")
-            record_from = ""
-        else:
-            # The recording's properties come from the stream that records it.
-            url, source_tz = leader["url"], leader["source_timezone"]
-            bitrate, recording_mode = leader["bitrate"], leader["recording_mode"]
-    zones = available_timezones()
-    if not name or not streams.make_stub(name).strip():
-        errors.append("Give the stream a name.")
-    if not url.lower().startswith(("http://", "https://")):
-        errors.append("The stream URL must start with http:// or https://.")
-    if source_tz not in zones:
-        errors.append("Choose the station's timezone.")
-    if target_tz not in zones:
+    if target_tz not in available_timezones():
         errors.append("Choose your playback timezone.")
     if backup not in streams.BACKUP_KINDS:
         errors.append("Unknown backup audio choice.")
-    if bitrate not in streams.BITRATES:
-        errors.append("Unknown bitrate.")
     if mount:
         if not streams.MOUNT_RE.match(mount):
             errors.append("The URL name may only contain lowercase letters, digits, dashes and underscores.")
         elif streams.mount_taken(mount, exclude_stub):
             errors.append(f"The URL name “{mount}” is already used by another stream.")
-    if artwork and not artwork.lower().startswith(("http://", "https://")):
-        errors.append("Artwork must be an http(s) image URL.")
-    if recording_mode not in ("aac", "copy"):
-        errors.append("Unknown recording mode.")
-    fields = {"name": name, "url": url, "description": description, "source_timezone": source_tz,
-              "target_timezone": target_tz, "backup_track": backup, "bitrate": bitrate, "artwork_url": artwork,
-              "recording_mode": recording_mode, "record_from": record_from,
+    fields = {"name": name, "target_timezone": target_tz, "backup_track": backup,
               "mp3_relay": form.get("mp3_relay") == "1"}
     if mount:
         fields["mount"] = mount
-    return (fields, errors)
+    return fields, errors
+
+
+def _stream_name(name: str, station_name: str, target_tz: str) -> str:
+    """A stream left without a name is called after its station and timezone."""
+    return name or f"{station_name} - {delay_mod.zone_label(target_tz)}"[:80]
 
 
 def _parse_guide_form(form, stream_url: str) -> dict:
@@ -245,137 +245,216 @@ def _parse_guide_form(form, stream_url: str) -> dict:
 def _form_context(**extra) -> dict:
     ctx = {"timezones": grouped_timezones(), "backup_kinds": streams.BACKUP_KINDS,
            "bitrates": streams.BITRATES, "guide": {"provider": "none", "service": "", "manual": []},
-           "guide_providers": guide.PROVIDER_LABELS, "guide_help": guide.SERVICE_HELP}
+           "guide_providers": guide.PROVIDER_LABELS, "guide_help": guide.SERVICE_HELP,
+           "stations": streams.all_stations(), "station": {}, "stream": {}, "siblings": []}
     ctx.update(extra)
-    own = (ctx.get("stream") or {}).get("stub")
-    ctx["recorders"] = streams.recording_streams(exclude=own)
-    ctx["has_followers"] = bool(own and streams.followers_of(own))
     return ctx
+
+
+def _flash_all(errors: list[str]) -> None:
+    for e in errors:
+        flash(e, "danger")
+
+
+def _fallbacks_in_background(slug: str, rebuild: bool = False) -> None:
+    """Fallback audio takes a few seconds per set; do not hold the page for it."""
+    station = streams.load_station(slug)
+    if station is None:
+        return
+
+    def work():
+        try:
+            (streams.rebuild_fallback_sets if rebuild else streams.ensure_fallback_sets)(station, log=logger.info)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Fallback audio for %s failed: %s", slug, exc)
+    threading.Thread(target=work, name=f"fallback-{slug}", daemon=True).start()
 
 
 @auth_required
 def stream_new():
+    """Add a stream: of a new station (the form's station part) or of an existing one."""
+    preset = request.args.get("station") or ""
     if request.method == "POST":
-        fields, errors = _parse_stream_form(request.form)
+        form = request.form
+        slug = (form.get("station") or "").strip()
+        station = streams.load_station(slug) if slug else None
+        errors: list[str] = []
+        if slug and station is None:
+            errors.append("That station no longer exists.")
+        station_fields: dict = {}
+        if not slug:
+            station_fields, errors = _parse_station_form(form)
+        fields, stream_errors = _parse_stream_form(form)
+        errors += stream_errors
+        station_view = station or station_fields
+        if not errors:
+            fields["name"] = _stream_name(fields["name"], station_view["name"], fields["target_timezone"])
+            stub = streams.unique_stub(fields["name"])
+            fields.setdefault("mount", stub)
+            if fields["mount"] != stub and streams.mount_taken(fields["mount"]):
+                errors.append(f"The URL name “{fields['mount']}” is already in use.")
         if errors:
-            for e in errors:
-                flash(e, "danger")
-            return render_template("stream_form.html", **_form_context(stream=fields, mode="new",
-                                                                          guide=_parse_guide_form(request.form, fields["url"])))
-        stub = streams.unique_stub(fields["name"])
-        fields.setdefault("mount", stub)
-        if fields["mount"] != stub and streams.mount_taken(fields["mount"]):
-            flash(f"The URL name “{fields['mount']}” is already in use.", "danger")
-            return render_template("stream_form.html", **_form_context(stream=fields, mode="new"))
-        meta = {**fields, "stub": stub, "status": "RUNNING", "created_at": time.time()}
-        logger.info("Creating stream %s (%s)", fields["name"], stub)
-        meta = streams.materialize(meta, current_app.config["SERVER_CONFIG"], log=logger.info)
-        guide.save_settings(stub, _parse_guide_form(request.form, fields["url"]))
+            _flash_all(errors)
+            return render_template("stream_form.html", **_form_context(
+                mode="new", stream=fields, station={**station_view, "slug": slug},
+                guide=_parse_guide_form(form, station_view.get("url", ""))))
+        if station is None:
+            slug = streams.unique_station_slug(station_fields["name"])
+            station = streams.save_station({**station_fields, "slug": slug, "enabled": True})
+            guide.save_settings(slug, _parse_guide_form(form, station["url"]))
+            logger.info("Created station %s (%s)", station["name"], slug)
+        meta = streams.write_stream({**fields, "stub": stub, "station": slug, "enabled": True,
+                                     "created_at": time.time()})
+        logger.info("Created stream %s (%s) of station %s", meta["name"], stub, slug)
+        _fallbacks_in_background(slug)
         backups.snapshot(f"add-{stub}")
         engine.apply(log=logger.info)
-        flash(f"Stream “{meta['name']}” created; it starts recording in a few seconds. Playback runs "
-              f"{state.delay_info(meta)['delay_text']} behind the station.", "success")
+        flash(f"Stream “{meta['name']}” created; " +
+              ("it starts recording in a few seconds. " if len(streams.streams_of(slug)) == 1 else "") +
+              f"Playback runs {state.delay_info(meta)['delay_text']} behind the station.", "success")
         return redirect(url_for("home"))
-    return render_template("stream_form.html", **_form_context(stream={}, mode="new"))
+    station = streams.load_station(preset) or {}
+    return render_template("stream_form.html", **_form_context(mode="new", station=station))
 
 
 @auth_required
 def stream_edit(stub: str):
     meta = _meta_or_404(stub)
     stub = meta["stub"]
+    station = streams.load_station(meta["station"])
+    siblings = [m for m in streams.streams_of(meta["station"]) if m["stub"] != stub]
     if request.method == "POST":
         fields, errors = _parse_stream_form(request.form, exclude_stub=stub)
         fields.setdefault("mount", stub)
         if errors:
-            for e in errors:
-                flash(e, "danger")
-            return render_template("stream_form.html", **_form_context(stream={**meta, **fields}, mode="edit",
-                                                                          guide=_parse_guide_form(request.form, fields["url"])))
-        bitrate_changed = fields["bitrate"] != meta.get("bitrate")
-        recording_switched = fields.get("record_from", "") != meta.get("record_from", "")
+            _flash_all(errors)
+            return render_template("stream_form.html", **_form_context(
+                mode="edit", stream={**meta, **fields}, station=station, siblings=siblings))
+        fields["name"] = _stream_name(fields["name"], station["name"], fields["target_timezone"])
         meta.update(fields)
-        if bitrate_changed:
-            streams.rebuild_fallback_sets(meta, log=logger.info)
-        if recording_switched:
-            # A different set of files: start the timeline afresh (its old base points elsewhere).
-            try:
-                os.remove(os.path.join(streams.stream_dir(stub), "hls_index.json"))
-            except OSError:
-                pass
-            state.forget_index(stub)
         logger.info("Updating stream %s", stub)
-        meta = streams.materialize(meta, current_app.config["SERVER_CONFIG"], log=logger.info)
-        # Streams sharing this recording follow its source, timezone and format.
-        for f in streams.followers_of(stub):
-            follower_bitrate_changed = f.get("bitrate") != meta["bitrate"]
-            f = streams.materialize(f, current_app.config["SERVER_CONFIG"], fallback=False, log=logger.info)
-            if follower_bitrate_changed:
-                streams.rebuild_fallback_sets(f, log=logger.info)
-        guide.save_settings(stub, _parse_guide_form(request.form, fields["url"]))
+        meta = streams.write_stream(meta)
+        _fallbacks_in_background(meta["station"])     # a newly chosen backup kind
         backups.snapshot(f"edit-{stub}")
         engine.apply(log=logger.info)
         flash(f"Stream “{meta['name']}” updated.", "success")
         return redirect(url_for("home"))
-    return render_template("stream_form.html", **_form_context(stream=meta, mode="edit", guide=guide.load_settings(stub)))
+    return render_template("stream_form.html", **_form_context(mode="edit", stream=meta, station=station,
+                                                               siblings=siblings))
+
+
+def _remove_station(slug: str) -> None:
+    """Delete a station, its streams and its recordings. The recorder is taken out of liquidsoap
+    before the files go."""
+    members = streams.streams_of(slug)
+    streams.update_station(slug, enabled=False)
+    engine.sync(log=logger.info)
+    for m in members:
+        streams.delete_stream_files(m["stub"])
+        state.forget_index(m["stub"])
+    streams.delete_station_files(slug)
 
 
 @auth_required
 def stream_delete(stub: str):
     meta = _meta_or_404(stub)
-    users = streams.followers_of(meta["stub"])
-    if users:
-        flash(f"“{meta['name']}” can't be deleted while {', '.join(m['name'] for m in users)} "
-              "share its recording. Delete those first, or switch one of them to record for itself.", "danger")
-        return redirect(url_for("home"))
+    stub, slug = meta["stub"], meta["station"]
     logger.info("Deleting stream %s", stub)
     backups.snapshot(f"before-delete-{stub}")
-    # Take it out of liquidsoap before its files go.
-    streams.update_metadata(stub, status="STOPPED")
-    engine.sync(log=logger.info)
-    streams.delete_stream_files(stub)
-    state.forget_index(stub)
-    flash(f"Stream “{meta['name']}” deleted.", "success")
+    if len(streams.streams_of(slug)) <= 1:
+        # The station's only stream: the station and its recordings go with it.
+        _remove_station(slug)
+        flash(f"Stream “{meta['name']}” and its station’s recordings were deleted.", "success")
+    else:
+        streams.delete_stream_files(stub)     # only its definition and links; the recordings stay
+        state.forget_index(stub)
+        engine.apply(log=logger.info)
+        flash(f"Stream “{meta['name']}” deleted. “{meta['station_name']}” is still recorded for its other streams.", "success")
     return redirect(url_for("home"))
 
 
 @auth_required
 def stream_reset(stub: str):
+    """Clear the recordings of the stream's station (every stream of the station plays them)."""
     meta = _meta_or_404(stub)
-    if streams.is_shared(meta):
-        leader = streams.load_metadata(meta["record_from"]) or {"name": meta["record_from"]}
-        flash(f"“{meta['name']}” plays the recording of “{leader['name']}”; clear it there.", "warning")
-        return redirect(url_for("home"))
-    logger.info("Resetting recordings for %s", stub)
-    sdir = streams.stream_dir(stub)
-    # Delete the finished segments only: liquidsoap (which runs every stream) keeps writing the
-    # current one into a temporary file in this directory, so the directory itself must stay.
-    hdir = os.path.join(sdir, "hls")
-    os.makedirs(hdir, exist_ok=True)
-    for name in os.listdir(hdir):
-        if name.endswith(".ts"):
-            try:
-                os.remove(os.path.join(hdir, name))
-            except OSError:
-                pass
-    for f in ("hls_index.json",):
-        try:
-            os.remove(os.path.join(sdir, f))
-        except OSError:
-            pass
-    state.forget_index(stub)
-    for f in streams.followers_of(stub):
-        try:
-            os.remove(os.path.join(streams.stream_dir(f["stub"]), "hls_index.json"))
-        except OSError:
-            pass
-        state.forget_index(f["stub"])
-    flash(f"Recordings for “{meta['name']}” were cleared.", "success")
+    logger.info("Clearing recordings of station %s", meta["station"])
+    streams.clear_recordings(meta["station"])
+    for m in streams.streams_of(meta["station"]):
+        state.forget_index(m["stub"])
+    flash(f"Recordings for “{meta['station_name']}” were cleared.", "success")
     return redirect(url_for("home"))
+
+
+# ------------------------------------------------------------------ stations
+def _station_or_404(slug: str) -> dict:
+    station = streams.load_station(slug)
+    if station is None:
+        abort(404)
+    return station
+
+
+@auth_required
+def stations_page():
+    all_meta = streams.all_streams()
+    rows = []
+    for st in streams.all_stations():
+        members = [m for m in all_meta if m["station"] == st["slug"]]
+        owner = streams.owner_stub(st["slug"])
+        owner_meta = next((m for m in members if m["stub"] == owner), None)
+        rows.append({**st, "streams": members, "guide": guide.load_settings(st["slug"])["provider"],
+                     "disk_mb": round(state.index_for(owner_meta).disk_bytes() / (1024 * 1024)) if owner_meta else 0,
+                     "source_city": delay_mod.zone_label(st["timezone"])})
+    return render_template("stations.html", stations=rows)
+
+
+@auth_required
+def station_edit(slug: str):
+    station = _station_or_404(slug)
+    members = streams.streams_of(slug)
+    if request.method == "POST":
+        fields, errors = _parse_station_form(request.form)
+        settings = _parse_guide_form(request.form, fields["url"])
+        if errors:
+            _flash_all(errors)
+            return render_template("stream_form.html", **_form_context(
+                mode="station", station={**station, **fields}, siblings=members, guide=settings))
+        bitrate_changed = fields["bitrate"] != station["bitrate"]
+        station = streams.save_station({**station, **fields})
+        guide.save_settings(slug, settings)
+        logger.info("Updating station %s", slug)
+        _fallbacks_in_background(slug, rebuild=bitrate_changed)
+        backups.snapshot(f"edit-station-{slug}")
+        engine.apply(log=logger.info)
+        flash(f"Station “{station['name']}” updated.", "success")
+        return redirect(url_for("stations_page"))
+    return render_template("stream_form.html", **_form_context(mode="station", station=station, siblings=members,
+                                                               guide=guide.load_settings(slug)))
+
+
+@auth_required
+def station_delete(slug: str):
+    station = _station_or_404(slug)
+    logger.info("Deleting station %s", slug)
+    backups.snapshot(f"before-delete-station-{slug}")
+    _remove_station(slug)
+    flash(f"Station “{station['name']}”, its streams and its recordings were deleted.", "success")
+    return redirect(url_for("stations_page"))
+
+
+@auth_required
+def station_power(slug: str, action: str):
+    """Switch a station on or off: off stops its recording and every stream of it."""
+    _station_or_404(slug)
+    if action not in ("start", "stop"):
+        abort(404)
+    streams.update_station(slug, enabled=action == "start")
+    engine.apply(log=logger.info)
+    return redirect(url_for("stations_page"))
 
 
 def _control(stub: str, action: str):
     meta = _meta_or_404(stub)
-    streams.update_metadata(meta["stub"], status="RUNNING" if action == "start" else "STOPPED")
+    streams.update_metadata(meta["stub"], enabled=action == "start")
     engine.apply(log=logger.info)
     if _wants_fragment():
         return stream_card(stub)
@@ -475,11 +554,12 @@ def settings():
 def _disk_summary(cfg: dict) -> dict:
     info = state.disk_status()
     all_meta = streams.all_streams()
-    recorders = [m for m in all_meta if not streams.is_shared(m)]  # shared recordings count once
-    used_by_recordings = sum(state.index_for(m).disk_bytes() for m in recorders)
-    projected = disk.projected_bytes(recorders, int(cfg.get("retention_hours") or 30))
+    # One stream per station: every stream of a station reads the same recordings.
+    owners = [m for m in all_meta if streams.owner_stub(m["station"]) == m["stub"]]
+    used_by_recordings = sum(state.index_for(m).disk_bytes() for m in owners)
+    projected = disk.projected_bytes(owners, int(cfg.get("retention_hours") or 30))
     return {**info, "recordings": used_by_recordings, "projected": projected, "human": disk.human,
-            "streams": len(all_meta)}
+            "streams": len(all_meta), "stations": len(owners)}
 
 
 def _apply_imported(stubs: list[str]) -> None:
@@ -488,23 +568,17 @@ def _apply_imported(stubs: list[str]) -> None:
     cfg = load_server_config(Config.SERVER_CONFIG_FILE)
     icecast.write_icecast_config(cfg)
     supervisor.control("restart", "icecast")
-    metas = [m for m in (streams.load_metadata(stub) for stub in stubs) if m]
-    # Recording streams first: a sharing stream looks its recording stream up.
-    metas.sort(key=streams.is_shared)
-    done = []
-    for meta in metas:
-        done.append(streams.materialize(meta, cfg, fallback=False, log=logger.info))
-        state.forget_index(meta["stub"])
+    stations = set()
+    for stub in stubs:
+        meta = streams.load_metadata(stub)
+        if meta:
+            streams.link_stream(stub, meta["station"])
+            stations.add(meta["station"])
+        state.forget_index(stub)
     Config.apply_server_config(current_app)
     engine.restart(log=logger.info)
-
-    def fallbacks():
-        for meta in done:
-            try:
-                streams.ensure_fallback_sets(meta, log=logger.info)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Fallback audio for %s failed: %s", meta["stub"], exc)
-    threading.Thread(target=fallbacks, name="import-fallbacks", daemon=True).start()
+    for slug in sorted(stations):
+        _fallbacks_in_background(slug)
 
 
 @auth_required

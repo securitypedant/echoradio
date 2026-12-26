@@ -66,9 +66,11 @@
           <ul class="dropdown-menu dropdown-menu-end">
             <li><a class="dropdown-item" href="{{ url_for('stream_detail', stub=s.stub) }}"><i class="bi bi-activity me-2"></i>Details</a></li>
             <li><a class="dropdown-item" href="{{ url_for('stream_edit', stub=s.stub) }}"><i class="bi bi-pencil me-2"></i>Edit</a></li>
+            <li><a class="dropdown-item" href="{{ url_for('station_edit', slug=s.station) }}"><i class="bi bi-broadcast-pin me-2"></i>Station settings</a></li>
+            <li><a class="dropdown-item" href="{{ url_for('stream_new', station=s.station) }}"><i class="bi bi-plus-lg me-2"></i>Add a timezone</a></li>
             <li><hr class="dropdown-divider"></li>
-            <li><button class="dropdown-item confirm-action" type="button" data-action="{{ url_for('stream_reset', stub=s.stub) }}" data-title="Clear recordings" data-body="Delete everything recorded for “{{ s.name }}” and start the buffer again? Listeners will hear {{ s.backup_label|lower }} until new audio is recorded." data-button="Clear recordings"><i class="bi bi-eraser me-2"></i>Clear recordings</button></li>
-            <li><button class="dropdown-item text-danger confirm-action" type="button" data-action="{{ url_for('stream_delete', stub=s.stub) }}" data-title="Delete stream" data-body="Delete “{{ s.name }}” and all of its recordings? This cannot be undone." data-button="Delete"><i class="bi bi-trash me-2"></i>Delete</button></li>
+            <li><button class="dropdown-item confirm-action" type="button" data-action="{{ url_for('stream_reset', stub=s.stub) }}" data-title="Clear recordings" data-body="Delete everything recorded for the station “{{ s.station_name }}” and start the buffer again?{% if s.siblings %} Its other streams ({{ s.siblings|map(attribute='name')|join(', ') }}) play the same recordings.{% endif %} Listeners will hear {{ s.backup_label|lower }} until new audio is recorded." data-button="Clear recordings"><i class="bi bi-eraser me-2"></i>Clear recordings</button></li>
+            <li><button class="dropdown-item text-danger confirm-action" type="button" data-action="{{ url_for('stream_delete', stub=s.stub) }}" data-title="Delete stream" data-body="{% if s.siblings %}Delete the stream “{{ s.name }}”? The station “{{ s.station_name }}” stays, with its recordings and other streams.{% else %}Delete “{{ s.name }}”, its station “{{ s.station_name }}” and all of its recordings? This cannot be undone.{% endif %}" data-button="Delete"><i class="bi bi-trash me-2"></i>Delete</button></li>
           </ul>
         </div>
         {% endif %}

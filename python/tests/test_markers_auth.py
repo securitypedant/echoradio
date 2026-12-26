@@ -14,7 +14,7 @@ from mods.config import Config, load_server_config, save_server_config
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("ECHORADIO_AUTOSTART", "0")
     for attr, sub in (("DATA_ROOT", ""), ("STREAMS_ROOT", "streams"), ("LOGS_ROOT", "logs"),
-                      ("SUPERVISOR_CONF_ROOT", "supervisor")):
+                      ("SUPERVISOR_CONF_ROOT", "supervisor"), ("STATIONS_ROOT", "stations")):
         monkeypatch.setattr(Config, attr, str(tmp_path / sub) if sub else str(tmp_path))
     monkeypatch.setattr(Config, "SERVER_CONFIG_FILE", str(tmp_path / "server_config.json"))
     os.makedirs(tmp_path / "logs")
@@ -23,9 +23,10 @@ def client(tmp_path, monkeypatch):
     cfg.update({"enable_admin": True, "admin_password": hash_password("secret")})
     save_server_config(Config.SERVER_CONFIG_FILE, cfg)
     streams._invalidate()
-    streams.materialize({"name": "R2", "stub": "r2", "url": "https://example.com/r2.m3u8",
-                         "source_timezone": "Europe/London", "target_timezone": "America/New_York",
-                         "status": "STOPPED", "created_at": time.time()}, cfg, fallback=False)
+    streams.save_station({"slug": "r2", "name": "R2", "url": "https://example.com/r2.m3u8",
+                          "timezone": "Europe/London", "enabled": False, "created_at": time.time()})
+    streams.write_stream({"name": "R2", "stub": "r2", "station": "r2", "target_timezone": "America/New_York",
+                          "created_at": time.time()})
     from mods import create_app
     app = create_app()
     app.config["TESTING"] = True

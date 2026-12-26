@@ -9,7 +9,7 @@ import json
 import os
 import sys
 
-from mods import backups, engine, icecast, stationsfile, streams
+from mods import backups, engine, icecast, migrate, stationsfile, streams
 from mods.config import Config, load_server_config, new_server_config, read_secret_key, save_server_config
 
 def log(msg: str) -> None:
@@ -17,7 +17,7 @@ def log(msg: str) -> None:
 
 
 def ensure_dirs() -> None:
-    for d in (Config.DATA_ROOT, Config.STREAMS_ROOT, Config.LOGS_ROOT, Config.SUPERVISOR_CONF_ROOT):
+    for d in (Config.DATA_ROOT, Config.STATIONS_ROOT, Config.STREAMS_ROOT, Config.LOGS_ROOT, Config.SUPERVISOR_CONF_ROOT):
         os.makedirs(d, exist_ok=True)
 
 
@@ -67,12 +67,23 @@ def seed() -> None:
     log(f"imported seed configuration {path} ({n} streams)")
 
 
+def upgrade() -> None:
+    """Convert a 2.x data directory (one directory per stream) to stations and streams. A backup
+    of the 2.x definitions is written first."""
+    todo = migrate.pending()
+    if not todo:
+        return
+    name = backups.snapshot_legacy("before-3-0")
+    log(f"converting {len(todo)} streams from the 2.x layout" + (f" (backup {name})" if name else ""))
+    done = migrate.run(log=log)
+    log(f"converted {len(done)} streams to {len(streams.all_stations())} stations")
+
+
 def refresh_streams(server_cfg: dict) -> None:
-    # Recording streams first: a sharing stream looks its recording stream up.
-    for meta in sorted(streams.all_streams(), key=streams.is_shared):
-        # Fast only: metadata and shared-recording links. Fallback sets and legacy conversion run
-        # in the background (maintenance.py) once the services are up.
-        streams.materialize(meta, server_cfg, fallback=False, log=log)
+    for meta in streams.all_streams():
+        # Fast only: the links into the station. Fallback sets and legacy conversion run in the
+        # background (maintenance.py) once the services are up.
+        streams.link_stream(meta["stub"], meta["station"])
     # One liquidsoap process for all streams (2.2.0); per-stream programs from older versions go.
     engine.remove_legacy_files(log=log)
     engine.write_script(server_cfg)
@@ -83,6 +94,7 @@ def main() -> int:
     ensure_dirs()
     read_secret_key()
     seed()
+    upgrade()
     server_cfg = load_server_config(Config.SERVER_CONFIG_FILE)
     ensure_icecast_config(server_cfg)
     refresh_streams(server_cfg)

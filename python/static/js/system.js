@@ -182,7 +182,7 @@
         <td>${badge}</td>
         <td class="text-end">${fmtAge(r.last_segment_age)}</td>
         <td>${mp3}</td>
-        <td class="d-none d-md-table-cell">${r.recording_mode === 'copy' ? 'copy' : r.recording_mode === 'shared' ? 'shared · ' + esc(r.record_from) : 'AAC'}</td>
+        <td class="d-none d-md-table-cell">${esc(r.station_name)} · ${r.recording_mode === 'copy' ? 'copy' : 'AAC'}</td>
       </tr>`;
     }).join('');
   }
@@ -206,8 +206,8 @@
     L.push('Services: name cpu% 1h% rss restarts24h');
     Object.entries(data.services).forEach(([n, v]) => L.push(`  ${n.padEnd(12)} ${String(v.cpu ?? '-').padStart(6)} ${String(v.cpu_1h ?? '-').padStart(6)} ${fmtMB(v.rss_mb).padStart(8)} ${v.restarts_24h}`));
     L.push('');
-    L.push(`Streams (${data.streams.length}, all in one liquidsoap process): stub mode on state last-seg mp3 problems`);
-    data.streams.forEach((r) => L.push(`  ${r.stub.padEnd(16)} ${(r.recording_mode === 'shared' ? 'shared:' + r.record_from : r.recording_mode).padEnd(12)} ${r.enabled ? 'on ' : 'off'} ${r.process.padEnd(8)} ${fmtAge(r.last_segment_age).padStart(11)} ${!r.mp3_relay ? 'mp3-off' : r.relay_connected ? 'relay' : 'NO-RELAY'} ${r.problems.join('; ')}${r.error ? ' | ' + r.error : ''}`));
+    L.push(`Streams (${data.streams.length}, all in one liquidsoap process): stub station:mode on state last-seg mp3 problems`);
+    data.streams.forEach((r) => L.push(`  ${r.stub.padEnd(16)} ${(r.station + ':' + r.recording_mode).padEnd(22)} ${r.enabled ? 'on ' : 'off'} ${r.process.padEnd(8)} ${fmtAge(r.last_segment_age).padStart(11)} ${!r.mp3_relay ? 'mp3-off' : r.relay_connected ? 'relay' : 'NO-RELAY'} ${r.problems.join('; ')}${r.error ? ' | ' + r.error : ''}`));
     L.push('');
     L.push('Web requests (last 30 s): endpoint per-min avg-ms max-ms busy%');
     s.web_routes.forEach((r) => L.push(`  ${r.endpoint.padEnd(24)} ${String(r.per_min).padStart(6)} ${String(r.avg_ms).padStart(7)} ${String(r.max_ms).padStart(6)} ${r.busy_pct}`));

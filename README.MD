@@ -117,10 +117,11 @@ running around the clock, so switch it off for streams you only play in the web 
 the HLS link. Adding, removing, starting, stopping or editing a stream restarts that process, a gap
 of a few seconds on every stream.
 
-**Same station, several timezones:** add the first one normally, then for each further timezone pick
-"Share the recording of …" under Recording (it is suggested when you enter a URL that is already
-recorded). The station is then downloaded, encoded and stored once, and each extra timezone only
-costs its MP3 relay.
+A station is recorded once, however many timezones play it. To hear a station in another timezone,
+add a stream and pick the station under Station (it is suggested when you enter a URL that is already
+recorded), or use "Add a timezone" on the Stations page. The Stations page lists every station with
+its streams; the station's address, quality, artwork and programme guide are edited there and apply
+to all of its streams.
 
 Per stream you can also choose a **recording mode**: the default re-encodes to AAC at the chosen
 quality; "copy" records the source's AAC packets as-is (less CPU, no generation loss, but only for
@@ -181,7 +182,7 @@ python3 -m venv .venv && .venv/bin/pip install -r python/requirements.txt -r pyt
 
 # Useful while developing
 docker exec echoradio supervisorctl status
-docker exec echoradio liquidsoap --check /app/data/streams/<stream>/stream.liq
+docker exec echoradio liquidsoap --check /app/data/liquidsoap/streams.liq
 curl http://localhost:8080/hls/<stream>/live.m3u8
 ffmpeg -i http://localhost:8080/hls/<stream>/live.m3u8 -t 20 -f null -
 ```

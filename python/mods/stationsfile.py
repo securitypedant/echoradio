@@ -2,11 +2,8 @@
 
 A *station* is what gets recorded (URL, timezone, quality, artwork, programme guide); each of its
 *streams* plays that recording in one timezone. The file is the supported way to create or change
-streams from code: the server validates it, fills in defaults (names, slugs, URL names) and writes
-the stream definitions. See docs/stations-file.md for the format.
-
-Storage is still one directory per stream: a station's first stream records, the others share
-that recording (``record_from``). The file format does not depend on that.
+stations and streams from code: the server validates it, fills in defaults (names, slugs, URL
+names) and writes the definitions. See docs/stations-file.md for the format.
 
 No Flask dependency: bootstrap (first-boot seed) and the ``echoconfig`` command use it too.
 """
@@ -30,7 +27,9 @@ VERSION = 1
 TOP_KEYS = {"version", "server", "stations"}
 STATION_KEYS = {"name", "slug", "url", "timezone", "description", "artwork_url", "recording_mode", "bitrate",
                 "backup", "guide", "enabled", "streams"}
-STREAM_KEYS = {"timezone", "name", "slug", "mount", "mp3_relay", "backup", "enabled", "description", "artwork_url"}
+STREAM_KEYS = {"timezone", "name", "slug", "mount", "mp3_relay", "backup", "enabled"}
+# Accepted from 2.3 files and ignored: description and artwork belong to the station now.
+IGNORED_STREAM_KEYS = {"description", "artwork_url"}
 GUIDE_KEYS = {"provider", "service", "manual"}
 SERVER_KEYS = ({"admin_password", "icecast_admin_password", "icecast_source_password", "public_base_url",
                 "retention_hours", "dvr_hours"} | set(TUNABLE_BOUNDS))
@@ -42,15 +41,22 @@ _BAD_PASSWORD_CHARS = "<>&\"'"
 class Result:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    stubs: list[str] = field(default_factory=list)       # streams written, recording streams first
-    created: list[str] = field(default_factory=list)
-    unlisted: list[str] = field(default_factory=list)    # existing streams the file does not mention
-    server: dict | None = None                           # validated "server" section
-    plan: list[dict] = field(default_factory=list)       # [{"meta": {...}, "guide": {...} | None}]
+    stubs: list[str] = field(default_factory=list)            # streams written
+    created: list[str] = field(default_factory=list)          # of those, the new ones
+    stations: list[str] = field(default_factory=list)         # stations written
+    unlisted: list[str] = field(default_factory=list)         # existing streams the file does not mention
+    unlisted_stations: list[str] = field(default_factory=list)  # existing stations it does not mention
+    server: dict | None = None                                # validated "server" section
+    # [{"station": {...}, "guide": {...} | None, "new": bool, "streams": [{"meta": {...}, "new": bool}]}]
+    plan: list[dict] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         return not self.errors
+
+    @property
+    def planned_streams(self) -> list[dict]:
+        return [item for st in self.plan for item in st["streams"]]
 
 
 # ------------------------------------------------------------------ validation
@@ -178,11 +184,11 @@ def _server(result: Result, value) -> dict | None:
     return out
 
 
-def check(doc, existing: list[dict] | None = None) -> Result:
-    """Validate a stations document and work out the stream definitions it stands for.
+def check(doc, existing: list[dict] | None = None, existing_stations: list[dict] | None = None) -> Result:
+    """Validate a stations document and work out the definitions it stands for.
 
-    ``existing`` is the streams already on the server (default: read them). Streams are matched to
-    existing ones by slug; a slug that is not there yet is created."""
+    Streams are matched to existing ones by slug. A station is matched by its ``slug``; without
+    one it is the station its listed streams already belong to, else a new one named after it."""
     result = Result()
     if not isinstance(doc, dict):
         result.errors.append("The file must contain a JSON object with a \"stations\" list.")
@@ -197,9 +203,11 @@ def check(doc, existing: list[dict] | None = None) -> Result:
         return result
 
     existing = streams.all_streams() if existing is None else existing
+    existing_stations = streams.all_stations() if existing_stations is None else existing_stations
     by_stub = {m["stub"]: m for m in existing}
+    by_slug = {st["slug"]: st for st in existing_stations}
     zones = available_timezones()
-    slugs: dict[str, str] = {}      # slug -> where it was defined
+    slugs: dict[str, str] = {}          # stream slug -> where it was defined
     mounts: dict[str, str] = {}
     station_slugs: dict[str, str] = {}
 
@@ -212,40 +220,38 @@ def check(doc, existing: list[dict] | None = None) -> Result:
         name = _text(result, sw, st, "name", 80, required=True)
         url = _http_url(result, sw, st, "url", 2000, required=True)
         tz = _zone(result, sw, st, zones)
-        description = _text(result, sw, st, "description", 200)
-        artwork = _http_url(result, sw, st, "artwork_url", 500)
-        mode = _choice(result, sw, st, "recording_mode", ("aac", "copy"), "aac")
-        bitrate = _choice(result, sw, st, "bitrate", streams.BITRATES, Config.DEFAULT_BITRATE)
+        station = {
+            "name": name, "url": url, "timezone": tz,
+            "description": _text(result, sw, st, "description", 200),
+            "artwork_url": _http_url(result, sw, st, "artwork_url", 500),
+            "recording_mode": _choice(result, sw, st, "recording_mode", ("aac", "copy"), "aac"),
+            "bitrate": _choice(result, sw, st, "bitrate", streams.BITRATES, Config.DEFAULT_BITRATE),
+            "enabled": _flag(result, sw, st, "enabled", True),
+        }
         backup = _choice(result, sw, st, "backup", streams.BACKUP_KINDS, "birdsong")
-        enabled = _flag(result, sw, st, "enabled", True)
         guide_settings = _guide(result, f"{sw}.guide", st.get("guide"), url)
-        if "slug" in st:
-            sslug = st["slug"]
-            if not isinstance(sslug, str) or not streams.STUB_RE.match(sslug):
-                result.errors.append(f"{sw}.slug: lowercase letters and digits, at most 40")
-            elif sslug in station_slugs:
-                result.errors.append(f"{sw}.slug: {sslug!r} is also used by {station_slugs[sslug]}")
-            else:
-                station_slugs[sslug] = sw
         items = st.get("streams")
         if not isinstance(items, list) or not items:
             result.errors.append(f"{sw}.streams: required, at least one stream (a timezone to play the station in)")
-            continue
+            items = []
 
-        recorder = ""
+        planned = []
         for ti, sm in enumerate(items):
             tw = f"{sw}.streams[{ti}]"
             if not isinstance(sm, dict):
                 result.errors.append(f"{tw}: must be an object")
                 continue
-            _unknown(result, tw, sm, STREAM_KEYS)
+            _unknown(result, tw, sm, STREAM_KEYS | IGNORED_STREAM_KEYS)
+            for key in sorted(IGNORED_STREAM_KEYS & set(sm)):
+                result.warnings.append(f"{tw}.{key}: ignored; the description and artwork belong to the station")
             target = _zone(result, tw, sm, zones)
             sname = _text(result, tw, sm, "name", 80) or f"{name} - {delay_mod.zone_label(target)}"[:80]
             slug = sm.get("slug", streams.make_stub(sname))
             if not isinstance(slug, str) or not streams.STUB_RE.match(slug):
                 result.errors.append(f"{tw}.slug: lowercase letters and digits, at most 40")
                 slug = streams.make_stub(sname)
-            mount = sm.get("mount", (by_stub.get(slug) or {}).get("mount") or slug)
+            old = by_stub.get(slug) or {}
+            mount = sm.get("mount", old.get("mount") or slug)
             if not isinstance(mount, str) or not streams.MOUNT_RE.match(mount):
                 result.errors.append(f"{tw}.mount: lowercase letters, digits, - and _ (at most 41, starting with a letter or digit)")
                 mount = slug
@@ -257,46 +263,45 @@ def check(doc, existing: list[dict] | None = None) -> Result:
             if mount in mounts:
                 result.errors.append(f"{tw}.mount: {mount!r} is also used by {mounts[mount]}")
             mounts[mount] = tw
-            first = ti == 0 or not recorder
-            if first:
-                for key in ("description", "artwork_url"):
-                    if sm.get(key):
-                        result.errors.append(f"{tw}.{key}: the first stream records for the station and uses the "
-                                             f"station's {key}; set it on the station")
-            old = by_stub.get(slug) or {}
-            meta = {
-                **old,
-                "stub": slug, "name": sname, "station_name": name, "mount": mount,
-                "url": url, "source_timezone": tz, "target_timezone": target,
-                "recording_mode": mode, "bitrate": bitrate,
-                "description": description if first else _text(result, tw, sm, "description", 200),
-                "artwork_url": artwork if first else _http_url(result, tw, sm, "artwork_url", 500),
+            meta = {k: old[k] for k in streams.STREAM_FIELDS if k in old}
+            meta.update({
+                "stub": slug, "name": sname, "mount": mount, "target_timezone": target,
                 "backup_track": _choice(result, tw, sm, "backup", streams.BACKUP_KINDS, backup),
                 "mp3_relay": _flag(result, tw, sm, "mp3_relay", True),
-                "status": "RUNNING" if enabled and _flag(result, tw, sm, "enabled", True) else "STOPPED",
-                "record_from": "" if first else recorder,
-            }
-            if first:
-                recorder = slug
-                if enabled and meta["status"] != "RUNNING" and len(items) > 1:
-                    result.warnings.append(f"{tw}: the first stream records for the station, so while it is "
-                                           f"switched off “{name}” is not recorded.")
-            result.plan.append({"meta": meta, "guide": guide_settings if first else None, "new": not old})
+                "enabled": _flag(result, tw, sm, "enabled", True),
+            })
+            planned.append({"meta": meta, "new": not old, "was_station": old.get("station")})
 
-    # Against the streams the file leaves alone.
+        # Which station this is.
+        if "slug" in st:
+            sslug = st["slug"]
+            if not isinstance(sslug, str) or not streams.STUB_RE.match(sslug):
+                result.errors.append(f"{sw}.slug: lowercase letters and digits, at most 40")
+                sslug = streams.make_stub(name)
+        else:
+            sslug = next((p["was_station"] for p in planned if p["was_station"]), None) or streams.make_stub(name)
+        if sslug in station_slugs:
+            result.errors.append(f"{sw}.slug: {sslug!r} is also used by {station_slugs[sslug]}"
+                                 + ("" if "slug" in st else " (it is derived from the name: set \"slug\")"))
+            continue
+        station_slugs[sslug] = sw
+        station["slug"] = sslug
+        was = by_slug.get(sslug)
+        if was:
+            station["created_at"] = was["created_at"]
+        for p in planned:
+            p["meta"]["station"] = sslug
+        result.plan.append({"station": station, "guide": guide_settings, "new": was is None, "streams": planned})
+
+    # Against what the file leaves alone.
     result.unlisted = sorted(stub for stub in by_stub if stub not in slugs)
+    result.unlisted_stations = sorted(slug for slug in by_slug if slug not in station_slugs)
     for stub in result.unlisted:
         other = by_stub[stub]
         for mount, where in mounts.items():
             if mount in (other.get("mount"), stub):
                 result.errors.append(f"{where}.mount: {mount!r} is already used by the stream “{other['name']}”, "
                                      "which is not in this file")
-        leader = other.get("record_from")
-        if leader in slugs:
-            planned = next(p["meta"] for p in result.plan if p["meta"]["stub"] == leader)
-            if planned["record_from"]:
-                result.errors.append(f"{slugs[leader]}: “{other['name']}” (not in this file) shares this stream's "
-                                     "recording, so it has to stay the station's first stream")
     for slug, where in slugs.items():
         if slug in mounts and mounts[slug] != where:
             result.errors.append(f"{mounts[slug]}.mount: {slug!r} is the slug of {where}")
@@ -327,9 +332,9 @@ def _apply_server(server: dict | None) -> None:
 
 
 def apply(doc, log=None, create_server_config: bool = False) -> Result:
-    """Validate ``doc`` and, when it is valid, write the stream definitions (and the "server"
-    section). Nothing is written when there are errors. Streams the file does not mention are left
-    alone (``Result.unlisted``).
+    """Validate ``doc`` and, when it is valid, write the stations, their guides and the streams
+    (and the "server" section). Nothing is written when there are errors. Stations and streams
+    the file does not mention are left alone (``Result.unlisted``, ``Result.unlisted_stations``).
 
     Only definition files are written. The caller makes the running services follow: restart
     liquidsoap (``engine``), drop cached segment indexes, generate fallback audio."""
@@ -338,77 +343,87 @@ def apply(doc, log=None, create_server_config: bool = False) -> Result:
         return result
     if result.server or create_server_config:
         _apply_server(result.server)
-    server_cfg = load_server_config(Config.SERVER_CONFIG_FILE)
     before = {m["stub"]: m for m in streams.all_streams()}
+    stations_before = {st["slug"]: st for st in streams.all_stations()}
     now = time.time()
-    # Recording streams first: a sharing stream looks its recording stream up when it is written.
-    order = sorted(range(len(result.plan)), key=lambda i: bool(result.plan[i]["meta"]["record_from"]))
-    for i in order:
-        item = result.plan[i]
-        meta = dict(item["meta"])
-        stub = meta["stub"]
-        old = before.get(stub)
-        meta["sort_order"] = float(i)
-        if old is None:
-            meta["created_at"] = now + i * 0.001
-            result.created.append(stub)
-        else:
-            if old.get("record_from", "") != meta["record_from"]:
-                # A different set of files: start the timeline afresh (its old base points elsewhere).
-                try:
-                    os.remove(os.path.join(streams.stream_dir(stub), "hls_index.json"))
-                except OSError:
-                    pass
-            if old.get("bitrate") != meta["bitrate"]:
-                shutil.rmtree(os.path.join(streams.stream_dir(stub), "fallback"), ignore_errors=True)
-        streams.materialize(meta, server_cfg, fallback=False, log=log)
+    order = 0
+    for item in result.plan:
+        station = dict(item["station"])
+        slug = station["slug"]
+        was = stations_before.get(slug)
+        if was and was["bitrate"] != station["bitrate"]:
+            # The fallback audio is encoded at the station's bitrate: drop the sets, they are rebuilt.
+            root = os.path.join(streams.station_dir(slug), "fallback")
+            if os.path.isdir(root):
+                for kind in os.listdir(root):
+                    shutil.rmtree(os.path.join(root, kind), ignore_errors=True)
+        station.setdefault("created_at", now)
+        streams.save_station(station)
+        result.stations.append(slug)
         if item["guide"] is not None:
             settings = dict(item["guide"])
             if settings["provider"] in guide.DAY_FETCHERS and not settings["service"]:
                 try:
-                    settings["service"] = guide.guess_service(settings["provider"], meta["url"])
+                    settings["service"] = guide.guess_service(settings["provider"], station["url"])
                 except Exception:  # noqa: BLE001 - a lookup that fails leaves the guide without a service
                     settings["service"] = ""
-            guide.save_settings(stub, settings)
-        result.stubs.append(stub)
+            guide.save_settings(slug, settings)
         if log:
-            log(f"[{stub}] {'created' if old is None else 'updated'} from the stations file")
+            log(f"[{slug}] station {'updated' if was else 'created'} from the stations file")
+        for planned in item["streams"]:
+            meta = dict(planned["meta"])
+            stub = meta["stub"]
+            old = before.get(stub)
+            meta["sort_order"] = float(order)
+            order += 1
+            if old is None:
+                meta["created_at"] = now + order * 0.001
+                meta.pop("timeline_origin", None)
+                result.created.append(stub)
+            elif old["station"] != slug:
+                # Another station's recordings: start the timeline afresh (its old base points elsewhere).
+                try:
+                    os.remove(os.path.join(streams.stream_dir(stub), "hls_index.json"))
+                except OSError:
+                    pass
+            streams.write_stream(meta)
+            result.stubs.append(stub)
+            if log:
+                log(f"[{stub}] stream {'created' if old is None else 'updated'} from the stations file")
     return result
+
+
+def empty_stations() -> list[str]:
+    """Stations left without a stream: they record nothing but still hold their recordings."""
+    used = {m["station"] for m in streams.all_streams()}
+    return [st["slug"] for st in streams.all_stations() if st["slug"] not in used]
 
 
 # ---------------------------------------------------------------------- export
 def export() -> dict:
-    """The current streams as a stations document (no server settings: those hold passwords and
-    travel in the configuration zip). Applying the result changes nothing."""
+    """The current stations and streams as a stations document (no server settings: those hold
+    passwords and travel in the configuration zip). Applying the result changes nothing."""
     all_meta = streams.all_streams()
-    stations = []
-    for rec in all_meta:
-        if streams.is_shared(rec):
-            continue
-        members = [rec] + [m for m in all_meta if m.get("record_from") == rec["stub"]]
+    used = []
+    for meta in all_meta:                      # stations in card order of their first stream
+        if meta["station"] not in used:
+            used.append(meta["station"])
+    out = []
+    for slug in used:
+        st = streams.load_station(slug)
+        members = [m for m in all_meta if m["station"] == slug]
         station = {
-            "name": rec.get("station_name") or rec["name"],
-            "url": rec["url"],
-            "timezone": rec["source_timezone"],
-            "description": rec.get("description") or "",
-            "artwork_url": rec.get("artwork_url") or "",
-            "recording_mode": rec["recording_mode"],
-            "bitrate": rec["bitrate"],
-            "backup": rec["backup_track"],
-            "enabled": any(m.get("status") == "RUNNING" for m in members),
+            "name": st["name"], "slug": slug, "url": st["url"], "timezone": st["timezone"],
+            "description": st["description"], "artwork_url": st["artwork_url"],
+            "recording_mode": st["recording_mode"], "bitrate": st["bitrate"], "enabled": st["enabled"],
         }
-        settings = guide.load_settings(rec["stub"])
+        settings = guide.load_settings(slug)
         if settings["provider"] != "none":
             station["guide"] = settings
-        station["streams"] = []
-        for m in members:
-            item = {"name": m["name"], "slug": m["stub"], "mount": m.get("mount") or m["stub"],
-                    "timezone": m["target_timezone"], "mp3_relay": bool(m.get("mp3_relay", True)),
-                    "backup": m["backup_track"], "enabled": m.get("status") == "RUNNING"}
-            if m is not rec:
-                for key in ("description", "artwork_url"):
-                    if m.get(key) and m.get(key) != rec.get(key):
-                        item[key] = m[key]
-            station["streams"].append(item)
-        stations.append(station)
-    return {"version": VERSION, "stations": stations}
+        station["streams"] = [
+            {"name": m["name"], "slug": m["stub"], "mount": m.get("mount") or m["stub"],
+             "timezone": m["target_timezone"], "mp3_relay": bool(m.get("mp3_relay", True)),
+             "backup": m["backup_track"], "enabled": bool(m["enabled"])}
+            for m in members]
+        out.append(station)
+    return {"version": VERSION, "stations": out}

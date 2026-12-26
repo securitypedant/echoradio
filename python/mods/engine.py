@@ -1,4 +1,4 @@
-"""The liquidsoap engine: one process runs every stream's recorder and MP3 relay.
+"""The liquidsoap engine: one process runs every station's recorder and every stream's MP3 relay.
 
 One process instead of one per stream saves ~95 MB of liquidsoap runtime per stream (30 streams
 went from ~5 GB to about 1 GB). The price is that adding, removing, starting, stopping or editing
@@ -41,15 +41,19 @@ def failed_dir() -> str:
     return os.path.join(script_dir(), "failed")
 
 
+_FAILED_RE = re.compile(r"^(S_)?[a-z0-9]{1,40}$")
+
+
 def failed_streams() -> dict[str, str]:
-    """{stub: error text} for streams liquidsoap stopped after an error (until the next restart)."""
+    """{id: error text} for what liquidsoap stopped after an error (until the next restart): a
+    stream's MP3 relay under its stub, a station's recorder under ``streams.station_id(slug)``."""
     out = {}
     try:
         names = os.listdir(failed_dir())
     except OSError:
         return out
     for name in names:
-        if streams.STUB_RE.match(name):
+        if _FAILED_RE.match(name):
             try:
                 with open(os.path.join(failed_dir(), name), encoding="utf-8", errors="replace") as fh:
                     out[name] = fh.read().strip().splitlines()[-1].split("\t", 1)[-1][:300]
@@ -75,16 +79,21 @@ def conf_path() -> str:
     return os.path.join(Config.SUPERVISOR_CONF_ROOT, f"{PROGRAM}.conf")
 
 
-def active(all_meta: list[dict] | None = None) -> list[dict]:
-    """Streams with a section in the script (recorder and/or MP3 relay)."""
-    metas = all_meta if all_meta is not None else streams.all_streams()
-    return [m for m in metas if streams.records(m) or streams.relays(m)]
+def active() -> list[dict]:
+    """Stations with a section in the script (a recorder, and their streams' MP3 relays)."""
+    return [st for st in streams.all_stations() if streams.records(st)]
+
+
+def failure_for(meta: dict, failed: dict[str, str] | None = None) -> str | None:
+    """The error that stopped this stream's relay or its station's recorder, if any."""
+    failed = failed_streams() if failed is None else failed
+    return failed.get(meta["stub"]) or failed.get(streams.station_id(meta["station"]))
 
 
 def write_script(server_cfg: dict | None = None) -> bool:
     """Render the script for all streams; returns True when it changed."""
     server_cfg = server_cfg or load_server_config(Config.SERVER_CONFIG_FILE)
-    text = streams.render_script(streams.all_streams(), server_cfg)
+    text = streams.render_script(server_cfg)
     os.makedirs(failed_dir(), exist_ok=True)  # the script's error guard writes here
     try:
         with open(script_path(), encoding="utf-8") as fh:
@@ -156,7 +165,7 @@ def sync(log=None) -> dict:
         if not active():
             if state in ("RUNNING", "STARTING", "BACKOFF"):
                 res = supervisor.control("stop", PROGRAM)
-                _log(log, "no streams need liquidsoap: stopped")
+                _log(log, "no stations are switched on: liquidsoap stopped")
                 return res
             return {"status": "success", "action": "none"}
         if state in ("RUNNING", "STARTING") and not changed:
@@ -164,7 +173,7 @@ def sync(log=None) -> dict:
         action = "restart" if state in ("RUNNING", "STARTING", "BACKOFF") else "start"
         _clear_failures()
         res = supervisor.control(action, PROGRAM)
-        _log(log, f"liquidsoap {action}: {res.get('status')} ({len(active())} streams)")
+        _log(log, f"liquidsoap {action}: {res.get('status')} ({len(active())} stations)")
         return res
 
 
@@ -254,14 +263,10 @@ def start_watchdog(log=None) -> None:
 
 # --------------------------------------------------------------- per stream
 def stream_process(meta: dict, procs: dict | None = None) -> dict:
-    """Supervisor-style process info for one stream: the engine's, or STOPPED when switched off.
-
-    A stream that needs nothing from liquidsoap (shared recording, MP3 stream off) counts as
-    RUNNING while switched on: there is nothing that could fail."""
+    """Supervisor-style process info for one stream: the engine's (its station's recorder runs
+    there), or STOPPED when the stream or its station is switched off."""
     if meta.get("status") != "RUNNING":
         return {"statename": "STOPPED"}
-    if not (streams.records(meta) or streams.relays(meta)):
-        return {"statename": "RUNNING", "start": 0, "now": 0, "idle": True}
     proc = (procs or {}).get(PROGRAM) if procs is not None else process()
     proc = dict(proc or {"statename": "UNKNOWN"})
     if pending() and proc.get("statename") == "RUNNING":
@@ -272,12 +277,15 @@ def stream_process(meta: dict, procs: dict | None = None) -> dict:
 _LINE_RE_CACHE: dict[str, re.Pattern] = {}
 
 
-def stream_log(stub: str, lines: int = 200) -> str:
-    """This stream's lines from the shared liquidsoap log (source ids carry the stub prefix)."""
-    pat = _LINE_RE_CACHE.get(stub)
+def stream_log(stub: str, lines: int = 200, station: str | None = None) -> str:
+    """This stream's lines from the shared liquidsoap log: source ids carry the stub prefix, and
+    its station's recorder the station id."""
+    key = f"{stub}/{station or ''}"
+    pat = _LINE_RE_CACHE.get(key)
     if pat is None:
-        pat = re.compile(r"\[[^\]]*\b" + re.escape(stub) + r"_")
-        _LINE_RE_CACHE[stub] = pat
+        names = [re.escape(stub)] + ([re.escape(streams.station_id(station))] if station else [])
+        pat = re.compile(r"\[[^\]]*\b(?:" + "|".join(names) + r")_")
+        _LINE_RE_CACHE[key] = pat
     out: deque[str] = deque(maxlen=lines)
     try:
         with open(log_path(), "rb") as fh:

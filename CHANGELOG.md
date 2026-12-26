@@ -1,5 +1,34 @@
 # Changelog
 
+## 3.0.0 — 2026-12-25
+
+Stations and streams. A station is what gets recorded; a stream plays it in one timezone. Until now every stream was its own station, and playing a station in a second timezone meant one stream "sharing the recording" of another. The data directory, the forms and the stations file now follow the model proposed in discussion #31.
+
+**New**
+
+- **Stations.** A station owns the address, its timezone, the recording quality and mode, the description, the artwork, the programme guide, the markers and the recordings. A stream owns its timezone, name, URL name, backup audio, MP3 switch and on/off switch. Change a station once and every stream of it follows.
+- **Stations page** (menu): every station with its streams, what it has recorded, and Edit, Switch off, Delete and "Add a timezone". Switching a station off stops its recording and all of its streams; switching it on again restores each stream's own switch.
+- **Add stream** asks for the station first: a new one (the form shows the station's settings and the stream's), or one that is already recorded (only the stream's settings). Entering an address that is already recorded suggests that station.
+- **Any stream can be deleted.** Deleting a stream removes only that timezone; the station keeps recording for the others. Deleting a station's last stream deletes the station and its recordings, as before. The rule that a recording stream could not be deleted while others shared it is gone.
+- A stream left without a name is called after its station and timezone ("BBC Radio 6 Music - Vancouver").
+- Markers belong to the station: a moment marked in one timezone shows in the others.
+- **Stations file**: a station's `slug` now names its directory, and the station is recorded while any of its streams is on (in 2.3 only while the first one was). `echoconfig apply --prune` also deletes stations left without a stream. `echoconfig export` and the Settings export include each station's slug.
+
+**Changed**
+
+- Data layout: `data/stations/<slug>/` holds `station.json`, `schedule.json`, `markers.json`, the recordings (`hls/`), the song log and the fallback audio; `data/streams/<slug>/` holds `stream.json`, the stream's timeline state and health history, and links to its station's recordings.
+- The configuration export and the automatic backups contain `stations/<slug>/…` and `streams/<slug>/stream.json`. Exports and backups from 2.x can still be imported and restored; they are converted.
+- A stream no longer has its own description or artwork (2.3 let a sharing stream override them). A stations file that sets them on a stream is accepted and the values are ignored, with a warning.
+- Liquidsoap: one section per station (recorder plus its streams' MP3 relays). When several streams of a station use the "Live stream" backup, one MP3 relay falls back on the live source and the others on silence, as sharing streams did before.
+- `/api/streams` and `/api/stats` report each stream's `station`; `record_from` and the `shared` recording mode are gone.
+
+**Upgrading**
+
+- Automatic at the first start, before any service runs. Each recording becomes a station named after it (its directory keeps the old stream's slug), and each stream keeps its slug, URL name, addresses, switches, order and timeline. Recordings are moved inside the volume, not copied, so it takes a moment and no extra space. A backup of the 2.x definitions is written first (Settings > Backup and restore, "before-3-0").
+- A sharing stream's own description and artwork are dropped in favour of the station's. Its programme guide is kept only if the station had none; its markers are merged into the station's.
+- A stations file written for 2.3 applies unchanged: a station without a `slug` is matched to the station its streams already belong to.
+- **Downgrading to 2.x is not supported** once the data directory is converted. To go back, start 2.3 on an empty volume and import the "before-3-0" backup; recordings do not come along.
+
 ## 2.3.0 — 2026-12-25
 
 Configuration from code, and fixed UTC offsets. Stations and their streams can now be described in one JSON file that the server checks and applies, an installation can start fully configured without the setup page, and exports are complete.

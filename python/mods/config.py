@@ -158,6 +158,7 @@ class Config:
 
     DATA_ROOT = DATA_ROOT
     STREAMS_ROOT = os.path.join(DATA_ROOT, "streams")
+    STATIONS_ROOT = os.path.join(DATA_ROOT, "stations")
     LOGS_ROOT = os.path.join(DATA_ROOT, "logs")
     SUPERVISOR_CONF_ROOT = os.path.join(DATA_ROOT, "supervisord_configs")
     SERVER_CONFIG_FILE = os.path.join(DATA_ROOT, "server_config.json")

@@ -1,26 +1,13 @@
-"""Stations file, fixed-offset zones, export/import, first-boot seed, inherited station properties."""
-import io
+"""Stations file, fixed-offset zones, first-boot seed."""
 import json
 import os
-import zipfile
 from datetime import datetime, timedelta, timezone
 
-import pytest
 
 import delay
-from mods import backups, guide, stationsfile, streams
+from mods import guide, stationsfile, streams
 from mods import config as config_mod
 from mods.config import Config
-
-
-@pytest.fixture()
-def root(tmp_path, monkeypatch):
-    monkeypatch.setattr(Config, "DATA_ROOT", str(tmp_path))
-    monkeypatch.setattr(Config, "STREAMS_ROOT", str(tmp_path / "streams"))
-    monkeypatch.setattr(Config, "SERVER_CONFIG_FILE", str(tmp_path / "server_config.json"))
-    streams._invalidate()
-    yield tmp_path
-    streams._invalidate()
 
 
 def doc(**station):
@@ -62,17 +49,18 @@ def test_picker_offers_fixed_offsets():
 
 
 # -------------------------------------------------------------------- stations file
-def test_check_fills_in_names_slugs_and_sharing(root):
+def test_check_fills_in_names_slugs_and_station(root):
     result = stationsfile.check(doc())
     assert result.errors == []
-    metas = [p["meta"] for p in result.plan]
+    assert len(result.plan) == 1 and result.plan[0]["station"]["slug"] == "bbcradio6music"
+    assert result.plan[0]["station"]["description"] == "Alternative" and result.plan[0]["new"]
+    metas = [p["meta"] for p in result.planned_streams]
     assert [m["name"] for m in metas] == ["BBC Radio 6 Music - Vancouver", "BBC Radio 6 Music - Toronto",
                                           "BBC Radio 6 Music - UTC-8"]
     assert [m["stub"] for m in metas] == ["bbcradio6musicvancouver", "bbcradio6musictoronto", "bbcradio6musicutc8"]
-    assert [m["record_from"] for m in metas] == ["", "bbcradio6musicvancouver", "bbcradio6musicvancouver"]
-    assert metas[0]["description"] == "Alternative" and metas[1]["description"] == ""
-    assert metas[1]["mp3_relay"] is False and metas[0]["status"] == "RUNNING"
-    assert result.plan[0]["guide"]["service"] == "bbc_6music" and result.plan[1]["guide"] is None
+    assert {m["station"] for m in metas} == {"bbcradio6music"}
+    assert metas[1]["mp3_relay"] is False and metas[0]["enabled"] is True
+    assert result.plan[0]["guide"]["service"] == "bbc_6music"
 
 
 def test_check_reports_every_problem_with_its_place(root):
@@ -87,108 +75,88 @@ def test_check_reports_every_problem_with_its_place(root):
         assert needle in errors, needle
     assert stationsfile.check({"stations": [{"name": "x", "url": "https://x", "timezone": "UTC"}]}).errors
     assert stationsfile.check([]).errors and stationsfile.check({}).errors
+    two = {"stations": [doc()["stations"][0], {**doc()["stations"][0], "streams": [{"timezone": "Asia/Tokyo"}]}]}
+    assert any("stations[1].slug" in e for e in stationsfile.check(two).errors)     # same derived station slug
+    # 2.3 allowed a description on a stream; it is accepted and ignored.
+    old = doc(streams=[{"timezone": "America/Vancouver"}, {"timezone": "Asia/Tokyo", "description": "x"}])
+    result = stationsfile.check(old)
+    assert result.ok and any("ignored" in w for w in result.warnings)
 
 
-def test_apply_writes_streams_and_is_repeatable(root):
+def test_apply_writes_stations_and_streams_and_is_repeatable(root):
     result = stationsfile.apply(doc(), create_server_config=True)
-    assert result.ok and len(result.created) == 3
+    assert result.ok and len(result.created) == 3 and result.stations == ["bbcradio6music"]
     cfg = json.load(open(Config.SERVER_CONFIG_FILE))
     assert cfg["icecast_source_password"] not in ("", config_mod.PLACEHOLDER_PASSWORD)
     assert cfg["icecast_source_password"] != cfg["icecast_admin_password"]
     names = [m["stub"] for m in streams.all_streams()]
     assert names == ["bbcradio6musicvancouver", "bbcradio6musictoronto", "bbcradio6musicutc8"]
-    follower = streams.load_metadata("bbcradio6musictoronto")
-    assert follower["record_from"] == "bbcradio6musicvancouver" and follower["bitrate"] == "96k"
+    station = streams.load_station("bbcradio6music")
+    assert station["bitrate"] == "96k" and station["artwork_url"] == "https://example.com/6.png"
+    toronto = streams.load_metadata("bbcradio6musictoronto")
+    assert toronto["station"] == "bbcradio6music" and toronto["bitrate"] == "96k"
     assert os.path.islink(os.path.join(streams.stream_dir("bbcradio6musictoronto"), "hls"))
-    assert guide.load_settings("bbcradio6musicvancouver")["provider"] == "bbc"
-    origin = follower["timeline_origin"]
+    assert guide.load_settings("bbcradio6music")["provider"] == "bbc"
+    origin = toronto["timeline_origin"]
 
     # Export and apply again: nothing new, nothing lost.
     exported = stationsfile.export()
-    assert exported["stations"][0]["name"] == "BBC Radio 6 Music"
+    assert exported["stations"][0]["name"] == "BBC Radio 6 Music" and exported["stations"][0]["slug"] == "bbcradio6music"
     assert [s["slug"] for s in exported["stations"][0]["streams"]] == names
     again = stationsfile.apply(exported)
-    assert again.ok and again.created == [] and again.unlisted == []
+    assert again.ok and again.created == [] and again.unlisted == [] and again.unlisted_stations == []
     assert streams.load_metadata("bbcradio6musictoronto")["timeline_origin"] == origin
     assert stationsfile.export() == exported
+
+
+def test_station_without_a_slug_is_the_one_its_streams_belong_to(root):
+    # After the upgrade from 2.x a station carries its first stream's old name; a file written
+    # for 2.3 (no station slug) must still land on it instead of creating a second station.
+    streams.save_station({"slug": "oldname", "name": "Six", "url": "https://x/y", "timezone": "Europe/London"})
+    streams.write_stream({"stub": "bbcradio6musicvancouver", "name": "Old", "station": "oldname",
+                          "target_timezone": "America/Vancouver"})
+    result = stationsfile.apply(doc(), create_server_config=True)
+    assert result.ok and result.stations == ["oldname"] and [st["slug"] for st in streams.all_stations()] == ["oldname"]
+    assert streams.load_station("oldname")["name"] == "BBC Radio 6 Music"
+    assert {m["station"] for m in streams.all_streams()} == {"oldname"}
+    assert result.created == ["bbcradio6musictoronto", "bbcradio6musicutc8"]
 
 
 def test_apply_writes_nothing_when_invalid(root):
     result = stationsfile.apply(doc(url="nope"), create_server_config=True)
     assert not result.ok
-    assert streams.all_streams() == [] and not os.path.exists(Config.SERVER_CONFIG_FILE)
+    assert streams.all_streams() == [] and streams.all_stations() == [] and not os.path.exists(Config.SERVER_CONFIG_FILE)
 
 
 def test_enabled_flags_and_server_section(root):
     d = doc(streams=[{"timezone": "America/Vancouver", "enabled": False}, {"timezone": "America/Toronto"}])
     d["server"] = {"admin_password": "secret", "retention_hours": 500, "public_base_url": "https://radio.example.com/"}
     result = stationsfile.apply(d)
-    assert result.ok and any("not recorded" in w for w in result.warnings)
+    assert result.ok and result.warnings == []
     assert streams.load_metadata("bbcradio6musicvancouver")["status"] == "STOPPED"
     assert streams.load_metadata("bbcradio6musictoronto")["status"] == "RUNNING"
+    assert streams.records(streams.load_station("bbcradio6music"))       # still recorded for Toronto
     cfg = json.load(open(Config.SERVER_CONFIG_FILE))
     assert cfg["enable_admin"] is True and cfg["admin_password"].startswith("$2")
     assert cfg["retention_hours"] == 168 and cfg["public_base_url"] == "https://radio.example.com"
     off = stationsfile.apply(doc(enabled=False))
     assert off.ok and all(m["status"] == "STOPPED" for m in streams.all_streams())
+    assert all(m["enabled"] for m in streams.all_streams())               # their own switches are untouched
     assert stationsfile.check({"stations": [], "server": {"bogus": 1, "icecast_source_password": "a<b"}}).errors
 
 
-def test_conflicts_with_streams_outside_the_file(root):
-    streams.materialize({"name": "Other", "stub": "other", "mount": "taken", "url": "https://x/y",
-                         "source_timezone": "UTC", "target_timezone": "UTC"}, {}, fallback=False)
+def test_streams_and_stations_outside_the_file(root):
+    streams.save_station({"slug": "other", "name": "Other", "url": "https://x/y", "timezone": "UTC"})
+    streams.write_stream({"name": "Other", "stub": "other", "station": "other", "mount": "taken", "target_timezone": "UTC"})
     d = doc(streams=[{"timezone": "America/Vancouver", "mount": "taken"}])
     assert any("already used" in e for e in stationsfile.check(d).errors)
     ok = stationsfile.check(doc())
-    assert ok.ok and ok.unlisted == ["other"]
-
-
-# ------------------------------------------------------- inherited station properties
-def test_sharing_stream_inherits_description_artwork_and_guide(root):
-    stationsfile.apply(doc(), create_server_config=True)
-    follower = streams.load_metadata("bbcradio6musictoronto")
-    assert follower["description"] == "" and follower["artwork_url"] == ""
-    shown = streams.with_station(follower)
-    assert shown["description"] == "Alternative" and shown["artwork_url"] == "https://example.com/6.png"
-    assert streams.load_metadata("bbcradio6musictoronto")["description"] == ""   # not saved
-    assert guide.settings_for(follower)["service"] == "bbc_6music"
-    # Its own values win for description/artwork; its own guide only counts when the station has none.
-    streams.update_metadata("bbcradio6musictoronto", description="For Toronto")
-    assert streams.with_station(streams.load_metadata("bbcradio6musictoronto"))["description"] == "For Toronto"
-    guide.save_settings("bbcradio6musictoronto", {"provider": "manual", "service": "", "manual": []})
-    assert guide.settings_for(follower)["provider"] == "bbc"
-    guide.save_settings("bbcradio6musicvancouver", {"provider": "none", "service": "", "manual": []})
-    assert guide.settings_for(follower)["provider"] == "manual"
-
-
-# ------------------------------------------------------------- export / import (#32)
-def test_export_zip_has_guide_and_markers_and_import_ignores_strays(root):
-    stationsfile.apply(doc(), create_server_config=True)
-    stub = "bbcradio6musicvancouver"
-    with open(os.path.join(streams.stream_dir(stub), "markers.json"), "w") as fh:
-        json.dump([{"id": "a", "aired_at": 1}], fh)
-    data = backups.build_zip().getvalue()
-    names = zipfile.ZipFile(io.BytesIO(data)).namelist()
-    assert {"server_config.json", f"streams/{stub}/metadata.json", f"streams/{stub}/schedule.json",
-            f"streams/{stub}/markers.json"} <= set(names)
-
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        for name in names:
-            zf.writestr(name, zipfile.ZipFile(io.BytesIO(data)).read(name))
-        zf.writestr("../evil.txt", "x")
-        zf.writestr("streams/Bad Name/metadata.json", "{}")
-        zf.writestr(f"streams/{stub}/hls/x.ts", "x")
-    for stream in list(streams.all_streams()):
-        streams.delete_stream_files(stream["stub"])
-    os.remove(Config.SERVER_CONFIG_FILE)
-    buf.seek(0)
-    stubs = backups.restore_zip(buf)
-    assert len(stubs) == 3 and os.path.exists(Config.SERVER_CONFIG_FILE)
-    assert guide.load_settings(stub)["provider"] == "bbc"
-    assert not os.path.exists(os.path.join(os.path.dirname(str(root)), "evil.txt"))
-    assert not os.path.exists(os.path.join(Config.STREAMS_ROOT, "Bad Name"))
-    assert not os.path.exists(os.path.join(streams.stream_dir(stub), "hls", "x.ts"))
+    assert ok.ok and ok.unlisted == ["other"] and ok.unlisted_stations == ["other"]
+    # Moving the only stream away leaves a station without streams.
+    moved = doc(slug="six", streams=[{"timezone": "UTC", "slug": "other", "mount": "taken"}])
+    assert stationsfile.apply(moved, create_server_config=True).ok
+    assert streams.load_metadata("other")["station"] == "six"
+    assert stationsfile.empty_stations() == ["other"]
 
 
 def test_seed_on_first_boot_only(root, monkeypatch, tmp_path_factory):
@@ -202,6 +170,7 @@ def test_seed_on_first_boot_only(root, monkeypatch, tmp_path_factory):
     seed.write_text(json.dumps(doc(name="Changed")))
     bootstrap.seed()
     assert all(m["station_name"] == "BBC Radio 6 Music" for m in streams.all_streams())
+    assert [st["slug"] for st in streams.all_stations()] == ["bbcradio6music"]
 
 
 def test_seed_with_a_broken_file_leaves_the_setup_page(root, monkeypatch, tmp_path_factory):

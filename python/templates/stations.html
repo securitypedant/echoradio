@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Stations · Echo Radio{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+  <div>
+    <h1 class="h3 mb-1">Stations</h1>
+    <div class="text-body-secondary">A station is recorded once; each of its streams plays it in one timezone.</div>
+  </div>
+  <a class="btn btn-primary" href="{{ url_for('stream_new') }}"><i class="bi bi-plus-lg me-1"></i>Add stream</a>
+</div>
+
+{% if not stations %}
+<div class="card shadow-sm"><div class="card-body p-4 text-body-secondary">No stations yet. Add a stream to create the first one.</div></div>
+{% endif %}
+
+{% for st in stations %}
+<div class="card shadow-sm mb-3">
+  <div class="card-body">
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
+      <div class="d-flex gap-3 align-items-center" style="min-width: 0">
+        {% if st.artwork_url %}<img src="{{ st.artwork_url }}" alt="" class="card-art flex-shrink-0" loading="lazy" onerror="this.remove()">{% endif %}
+        <div style="min-width: 0">
+          <h2 class="h5 mb-1">{{ st.name }}
+            {% if not st.enabled %}<span class="badge text-bg-secondary align-middle">Off</span>{% endif %}
+            {% if not st.streams %}<span class="badge text-bg-warning align-middle">No streams: not recorded</span>{% endif %}
+          </h2>
+          {% if st.description %}<div class="text-body-secondary small">{{ st.description }}</div>{% endif %}
+          <div class="small text-body-secondary text-truncate"><i class="bi bi-link-45deg"></i> {{ st.url }}</div>
+          <div class="small text-body-secondary mt-1">
+            <i class="bi bi-broadcast-pin"></i> {{ st.source_city }}
+            · {{ 'copy of the source audio' if st.recording_mode == 'copy' else 'AAC ' ~ st.bitrate[:-1] ~ ' kbit/s' }}
+            · guide: {{ st.guide }}
+            · {{ st.disk_mb|size_mb }} recorded
+          </div>
+        </div>
+      </div>
+      <div class="d-flex gap-2 flex-wrap">
+        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('station_edit', slug=st.slug) }}"><i class="bi bi-pencil me-1"></i>Edit</a>
+        <form method="post" action="{{ url_for('station_power', slug=st.slug, action='stop' if st.enabled else 'start') }}" class="d-inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="btn btn-sm btn-outline-secondary" type="submit" title="{{ 'Stop recording this station and switch its streams off' if st.enabled else 'Record this station again' }}"><i class="bi bi-{{ 'stop' if st.enabled else 'play' }}-circle me-1"></i>{{ 'Switch off' if st.enabled else 'Switch on' }}</button>
+        </form>
+        <button type="button" class="btn btn-sm btn-outline-danger confirm-action" data-action="{{ url_for('station_delete', slug=st.slug) }}" data-title="Delete station" data-body="Delete “{{ st.name }}”, {{ 'its ' ~ st.streams|length ~ ' stream' ~ ('' if st.streams|length == 1 else 's') if st.streams else 'which has no streams,' }} and all of its recordings? This cannot be undone." data-button="Delete"><i class="bi bi-trash me-1"></i>Delete</button>
+      </div>
+    </div>
+    <div class="list-group list-group-flush mt-3">
+      {% for m in st.streams %}
+      <div class="list-group-item d-flex flex-wrap justify-content-between align-items-center gap-2 px-0">
+        <span>
+          <a href="{{ url_for('stream_detail', stub=m.stub) }}">{{ m.name }}</a>
+          <span class="text-body-secondary small ms-2"><i class="bi bi-house-door"></i> {{ m.target_timezone|tz_option }}</span>
+          {% if not m.enabled %}<span class="badge text-bg-secondary ms-1">Off</span>{% endif %}
+          {% if not m.mp3_relay %}<span class="badge text-bg-light border ms-1">no MP3 stream</span>{% endif %}
+        </span>
+        <span class="small"><code>/listen/{{ m.mount }}</code> <a class="ms-2" href="{{ url_for('stream_edit', stub=m.stub) }}">Edit</a></span>
+      </div>
+      {% endfor %}
+    </div>
+    <a class="btn btn-sm btn-link px-0 mt-2" href="{{ url_for('stream_new', station=st.slug) }}"><i class="bi bi-plus-lg me-1"></i>Add a timezone</a>
+  </div>
+</div>
+{% endfor %}
+{% endblock %}
