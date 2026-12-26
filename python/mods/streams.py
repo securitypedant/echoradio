@@ -242,6 +242,7 @@ def render_section(meta: dict, server_cfg: dict) -> str:
     rec, rel = records(meta), relays(meta)
     if not rec and not rel:
         return ""
+    meta = with_station(meta)
     mapping = {
         "sid": stub,
         "stream_name": _liq_str(meta["name"]),
@@ -347,6 +348,25 @@ def resolve_shared(meta: dict) -> dict:
     for k in RECORDING_FIELDS:
         meta[k] = leader.get(k)
     return meta
+
+
+# What a sharing stream takes from its recording stream when its own value is blank.
+INHERITED_FIELDS = ("description", "artwork_url")
+
+
+def with_station(meta: dict) -> dict:
+    """``meta`` as shown and played: a stream sharing a recording uses the recording stream's
+    description and artwork where its own are blank. Never save the result."""
+    if not is_shared(meta) or all(meta.get(k) for k in INHERITED_FIELDS):
+        return meta
+    leader = next((m for m in all_streams() if m["stub"] == meta["record_from"]), None)
+    if leader is None:
+        return meta
+    out = dict(meta)
+    for k in INHERITED_FIELDS:
+        if not out.get(k):
+            out[k] = leader.get(k) or ""
+    return out
 
 
 def _replace_with_link(path: str, target: str, attempts: int = 5) -> None:

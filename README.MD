@@ -85,6 +85,16 @@ Settings first.
 | Player diagnostics | Switch on while chasing a playback problem (see below), off when done. |
 | Player and buffer tuning | Player start offset, buffer ahead/back, gap tolerance, stall patience, minimum delay, MP3 relay lead, and the liquidsoap recorder/relay buffers and station timeout. Defaults suit most installations; buffer changes restart running streams. |
 
+The Icecast passwords can be left blank on the setup page; they are then generated.
+
+### Configuration from a file
+
+Stations and the timezones to play them in can be written as one JSON file, checked and applied by
+the server (`docker exec echoradio python -m echoconfig validate|apply|export`, or Export stations
+file / Import configuration in Settings). Set `ECHORADIO_SEED_CONFIG` to a mounted stations file or
+exported configuration zip to start a new installation fully configured, without the setup page.
+See [docs/stations-file.md](docs/stations-file.md).
+
 Settings also shows disk usage with the projected size at the current retention, keeps the last 30
 automatic configuration backups (one is written on every change) with one-click restore, and trims
 recordings automatically if free space drops below 2 GB or 5 % of the volume.

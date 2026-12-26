@@ -127,6 +127,22 @@ def load_server_config(path: str) -> dict:
     return cfg
 
 
+PLACEHOLDER_PASSWORD = "ChangeMePlease"
+
+
+def generate_password() -> str:
+    """A random Icecast password (letters, digits, - and _: safe in icecast.xml and liquidsoap)."""
+    return secrets.token_urlsafe(18)
+
+
+def new_server_config() -> dict:
+    """Defaults for an installation set up without the setup page: random Icecast passwords."""
+    cfg = dict(SERVER_DEFAULTS)
+    cfg["icecast_admin_password"] = generate_password()
+    cfg["icecast_source_password"] = generate_password()
+    return cfg
+
+
 def save_server_config(path: str, cfg: dict) -> None:
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:

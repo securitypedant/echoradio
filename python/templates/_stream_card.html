@@ -28,9 +28,9 @@
 
       <div class="tz-row small">
         <div class="d-flex align-items-center gap-2 flex-nowrap">
-          <span class="tz-chip text-truncate" title="Station timezone: {{ s.source_timezone }}"><i class="bi bi-broadcast-pin"></i> {{ s.source_timezone.split('/')[-1].replace('_', ' ') }} <span class="text-body-secondary">{{ s.source_offset }}</span></span>
+          <span class="tz-chip text-truncate" title="Station timezone: {{ s.source_timezone }}"><i class="bi bi-broadcast-pin"></i> {{ s.source_city }}{% if s.source_offset != s.source_city %} <span class="text-body-secondary">{{ s.source_offset }}</span>{% endif %}</span>
           <span class="tz-delay flex-shrink-0" title="You hear it {{ s.delay_text }} after the station"><i class="bi bi-arrow-right"></i><span>{{ s.delay_text }}</span></span>
-          <span class="tz-chip text-truncate" title="Your timezone: {{ s.target_timezone }}"><i class="bi bi-house-door"></i> {{ s.target_timezone.split('/')[-1].replace('_', ' ') }} <span class="text-body-secondary">{{ s.target_offset }}</span></span>
+          <span class="tz-chip text-truncate" title="Your timezone: {{ s.target_timezone }}"><i class="bi bi-house-door"></i> {{ s.target_city }}{% if s.target_offset != s.target_city %} <span class="text-body-secondary">{{ s.target_offset }}</span>{% endif %}</span>
         </div>
       </div>
 

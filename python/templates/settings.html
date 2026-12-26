@@ -9,12 +9,28 @@
         <i class="bi bi-soundwave display-5"></i>
         <div>
           <h1 class="h4 mb-1">Welcome to <span class="brand-font">Echo Radio</span></h1>
-          <p class="mb-0">Record your favourite radio stations and hear them as if they were broadcast in your own timezone. Set a couple of passwords to get started, then add your first stream.</p>
+          <p class="mb-0">Record your favourite radio stations and hear them as if they were broadcast in your own timezone. Press Finish setup to get started (every setting is optional), then add your first stream.</p>
         </div>
       </div>
     </div>
     {% else %}
     <a href="{{ url_for('home') }}" class="btn btn-link px-0 mb-2"><i class="bi bi-arrow-left"></i> Back to streams</a>
+    {% endif %}
+
+    {% if first_use %}
+    <div class="card shadow-sm mb-3">
+      <div class="card-body p-4 d-flex flex-wrap gap-3 align-items-center justify-content-between">
+        <div class="small">
+          <strong>Moving from another installation?</strong>
+          <div class="text-body-secondary">Import its exported configuration (.zip), or a stations file (.json), instead of filling this in.</div>
+        </div>
+        <form method="post" action="{{ url_for('settings_import') }}" enctype="multipart/form-data">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <label for="config_file" class="btn btn-outline-secondary mb-0"><i class="bi bi-upload me-1"></i>Import configuration</label>
+          <input type="file" id="config_file" name="config_file" accept=".zip,.json" class="d-none" onchange="this.form.submit()">
+        </form>
+      </div>
+    </div>
     {% endif %}
 
     <div class="card shadow-sm">
@@ -46,7 +62,7 @@
             <div class="col-md-6">
               <label for="icecast_source_password" class="form-label">Source password</label>
               <div class="input-group">
-                <input type="password" class="form-control" id="icecast_source_password" name="icecast_source_password" value="{{ config.icecast_source_password }}" required>
+                <input type="password" class="form-control" id="icecast_source_password" name="icecast_source_password" value="{{ '' if first_use else config.icecast_source_password }}" placeholder="{{ 'Leave blank to generate one' if first_use else 'Leave blank to keep the current one' }}" autocomplete="new-password">
                 <button class="btn btn-outline-secondary toggle-password" type="button" data-target="icecast_source_password" tabindex="-1"><i class="bi bi-eye"></i></button>
               </div>
               <div class="form-text">Used internally by the recorders to publish to Icecast.</div>
@@ -54,7 +70,7 @@
             <div class="col-md-6">
               <label for="icecast_admin_password" class="form-label">Admin password</label>
               <div class="input-group">
-                <input type="password" class="form-control" id="icecast_admin_password" name="icecast_admin_password" value="{{ config.icecast_admin_password }}" required>
+                <input type="password" class="form-control" id="icecast_admin_password" name="icecast_admin_password" value="{{ '' if first_use else config.icecast_admin_password }}" placeholder="{{ 'Leave blank to generate one' if first_use else 'Leave blank to keep the current one' }}" autocomplete="new-password">
                 <button class="btn btn-outline-secondary toggle-password" type="button" data-target="icecast_admin_password" tabindex="-1"><i class="bi bi-eye"></i></button>
               </div>
               <div class="form-text">For Icecast's own admin pages on port 8000.</div>
@@ -159,7 +175,7 @@
     <div class="card shadow-sm mt-3">
       <div class="card-body p-4">
         <h2 class="h5">Backup and restore</h2>
-        <p class="text-body-secondary small">Settings and stream definitions are saved automatically on every change (last {{ 30 }} kept). Recordings are not included.</p>
+        <p class="text-body-secondary small">Settings and stream definitions are saved automatically on every change (last {{ 30 }} kept). Recordings are not included. The export holds the settings (with the passwords), every stream, its programme guide and its markers; import takes that .zip or a stations file (.json).</p>
         {% if backups %}
         <div class="list-group list-group-flush mb-3 backup-list">
           {% for b in backups[:10] %}
@@ -172,10 +188,11 @@
         {% endif %}
         <div class="d-flex gap-2 flex-wrap">
           <a href="{{ url_for('settings_export') }}" class="btn btn-outline-secondary"><i class="bi bi-download me-1"></i>Export configuration</a>
+          <a href="{{ url_for('settings_export', format='stations') }}" class="btn btn-outline-secondary" title="Stations and their streams as one JSON file, to edit or generate from code"><i class="bi bi-filetype-json me-1"></i>Export stations file</a>
           <form method="post" action="{{ url_for('settings_import') }}" enctype="multipart/form-data" class="d-inline">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <label for="config_file" class="btn btn-outline-secondary mb-0"><i class="bi bi-upload me-1"></i>Import configuration</label>
-            <input type="file" id="config_file" name="config_file" accept=".zip" class="d-none" onchange="this.form.submit()">
+            <input type="file" id="config_file" name="config_file" accept=".zip,.json" class="d-none" onchange="this.form.submit()">
           </form>
         </div>
       </div>

@@ -12,7 +12,13 @@
   new TomSelect(srcSel, tsOpts);
   const tgtTS = new TomSelect(tgtSel, tsOpts);
 
-  const city = (z) => z.split('/').pop().replace(/_/g, ' ');
+  // "Los Angeles", or "UTC-8" for a fixed offset (Etc/GMT+8: the Etc zones carry the POSIX sign).
+  const city = (z) => {
+    const m = /^Etc\/GMT([+-])(\d+)$/.exec(z);
+    if (m) return 'UTC' + (m[1] === '+' ? '-' : '+') + m[2];
+    return z.split('/').pop().replace(/_/g, ' ');
+  };
+  const place = (z, offset) => city(z) + (city(z) === offset ? '' : ' (' + offset + ')');
 
   async function updateDelay() {
     const s = srcSel.value, t = tgtSel.value;
@@ -26,8 +32,8 @@
       if (!r.ok) throw new Error('bad response');
       const d = await r.json();
       preview.innerHTML = 'Plays <strong>' + d.delay_text + '</strong> behind the live broadcast. ' +
-        'Right now it is ' + d.source_now + ' in ' + city(s) + ' (' + d.source_offset + ') and ' +
-        d.listener_now + ' in ' + city(t) + ' (' + d.target_offset + '); you would hear what aired at <strong>' +
+        'Right now it is ' + d.source_now + ' in ' + place(s, d.source_offset) + ' and ' +
+        d.listener_now + ' in ' + place(t, d.target_offset) + '; you would hear what aired at <strong>' +
         d.aired_at + '</strong> ' + city(s) + ' time.' +
         (s === t ? ' <br><span class="small">Same timezone: the stream replays yesterday\'s broadcast.</span>' : '');
       previewBox.className = 'alert alert-success d-flex gap-3 align-items-center mb-0';
@@ -266,7 +272,7 @@
       bitrate.value = opt.dataset.bitrate;
       mode.value = opt.dataset.mode;
       bitrate.dispatchEvent(new Event('change'));
-      help.innerHTML = 'Plays the recording of “' + opt.dataset.name.replace(/[<>&]/g, '') + '”: station, timezone and quality follow that stream. Only the MP3 relay for this timezone runs for this one.';
+      help.innerHTML = 'Plays the recording of “' + opt.dataset.name.replace(/[<>&]/g, '') + '”: station, timezone, quality and programme guide follow that stream, and its description and artwork are used where you leave them blank here. Only the MP3 relay for this timezone runs for this one.';
     } else {
       if (src.tomselect) src.tomselect.enable();
       help.innerHTML = defaultHelp;

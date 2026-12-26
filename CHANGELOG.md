@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.3.0 — 2026-12-25
+
+Configuration from code, and fixed UTC offsets. Stations and their streams can now be described in one JSON file that the server checks and applies, an installation can start fully configured without the setup page, and exports are complete.
+
+**New**
+
+- **Stations file** (discussion #31): one JSON document lists each station (URL, timezone, quality, artwork, programme guide) with the timezones to play it in. The server validates it, derives names, slugs and URL names, records each station once and reports every problem with its place in the file. Use it from Settings (Export stations file, Import configuration), from the command line (`docker exec echoradio python -m echoconfig validate|apply|export`), or as the first-boot seed. Format and examples: [docs/stations-file.md](docs/stations-file.md). Existing streams are matched by slug and keep their recordings; streams the file does not mention are left alone unless you apply with `--prune`.
+- **Start without the setup page** (#32): set `ECHORADIO_SEED_CONFIG` to a mounted stations file (.json) or exported configuration (.zip) and the first start imports it. Missing server settings get defaults and random Icecast passwords. The seed is read only while the server has never been configured.
+- **Import on the setup page** (#32): the first screen takes an exported configuration or a stations file instead of the form.
+- **Icecast passwords are optional**: leave them blank on the setup page and they are generated (they are shown in Settings afterwards). Finishing setup needs no typing.
+- **Fixed UTC offsets as timezones** (#33): the timezone pickers end with "Fixed offset (no daylight saving)", UTC-12 to UTC+14, for a stream whose delay should not move when a city changes its clocks. They are stored as the IANA `Etc/GMT` zones, whose sign is reversed (UTC-8 is `Etc/GMT+8`); cards and the player show "UTC-8". Whole hours only, as IANA defines no fixed half-hour zones.
+- **Streams that share a recording follow their station**: they use the recording stream's programme guide, and its description and artwork where their own are blank (cards, player, lock screen, MP3 stream description). Change the artwork or guide once and every timezone follows.
+
+**Fixed**
+
+- Export configuration (#32) left out each stream's programme guide settings (`schedule.json`) and markers. The export is now the same file as the automatic backups. Import accepts only the definition files of validly named streams and ignores anything else in the zip.
+- Importing or restoring a configuration no longer holds the page while fallback audio is generated for every stream; that runs in the background.
+
+**Upgrading**
+
+- Nothing to do. A sharing stream that had its own programme guide while its recording stream had none keeps it; once the recording stream has a guide, that one is used.
+- Downgrading to 2.2.0 works; fixed-offset timezones keep working there (they just are not in the picker), and sharing streams lose the inherited artwork, description and guide.
+
 ## 2.2.0 — 2026-12-08
 
 Running many streams. A 30-stream setup (six stations in five timezones) now needs about 1.1 GB of memory instead of about 5 GB, records each station once, and starts reliably.

@@ -78,7 +78,7 @@
                 <option value="">Search a city…</option>
                 {% for region, zones in timezones.items() %}
                 <optgroup label="{{ region }}">
-                  {% for tz in zones %}<option value="{{ tz }}" {% if stream.source_timezone == tz %}selected{% endif %}>{{ tz.replace('_', ' ') }}</option>{% endfor %}
+                  {% for tz in zones %}<option value="{{ tz }}" {% if stream.source_timezone == tz %}selected{% endif %}>{{ tz|tz_option }}</option>{% endfor %}
                 </optgroup>
                 {% endfor %}
               </select>
@@ -89,7 +89,7 @@
                 <option value="">Search a city…</option>
                 {% for region, zones in timezones.items() %}
                 <optgroup label="{{ region }}">
-                  {% for tz in zones %}<option value="{{ tz }}" {% if stream.target_timezone == tz %}selected{% endif %}>{{ tz.replace('_', ' ') }}</option>{% endfor %}
+                  {% for tz in zones %}<option value="{{ tz }}" {% if stream.target_timezone == tz %}selected{% endif %}>{{ tz|tz_option }}</option>{% endfor %}
                 </optgroup>
                 {% endfor %}
               </select>

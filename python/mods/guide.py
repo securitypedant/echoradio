@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 
 from mods import streams
 
-USER_AGENT = "EchoRadio/2.1 (+https://github.com/securitypedant/echoradio)"
+USER_AGENT = "EchoRadio/2.3 (+https://github.com/securitypedant/echoradio)"
 PROVIDERS = ("none", "bbc", "kexp", "bauer", "radiodns", "orf", "abc", "rte", "manual")
 PROVIDER_LABELS = {
     "none": "None",
@@ -163,6 +163,17 @@ def load_settings(stub: str) -> dict:
     service = data.get("service") or data.get("bbc_service") or ""
     return {"provider": provider, "service": service,
             "manual": [e for e in (data.get("manual") or []) if isinstance(e, dict)]}
+
+
+def settings_for(meta: dict) -> dict:
+    """The guide a stream shows. The guide belongs to the station, so a stream sharing a recording
+    uses the recording stream's guide; its own only counts while that one has none."""
+    leader = meta.get("record_from")
+    if leader:
+        settings = load_settings(leader)
+        if settings["provider"] != "none":
+            return settings
+    return load_settings(meta["stub"])
 
 
 def save_settings(stub: str, settings: dict) -> None:
@@ -600,7 +611,7 @@ def _by_days(fetcher, service: str, t_from: float, t_to: float, tz: ZoneInfo) ->
 
 
 def programmes(meta: dict, t_from: float, t_to: float) -> list[dict]:
-    settings = load_settings(meta["stub"])
+    settings = settings_for(meta)
     tz = ZoneInfo(meta["source_timezone"])
     provider, service = settings["provider"], settings["service"]
     if provider == "kexp":
@@ -622,7 +633,7 @@ def programme_at(meta: dict, instant: float) -> dict | None:
 
 def external_song_at(meta: dict, instant: float) -> str | None:
     """Song title from a provider's play log, for stations whose stream carries no titles."""
-    settings = load_settings(meta["stub"])
+    settings = settings_for(meta)
     if settings["provider"] == "kexp":
         return kexp_song_at(instant)
     return None

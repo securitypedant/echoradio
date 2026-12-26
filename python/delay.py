@@ -12,6 +12,7 @@ side.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -91,3 +92,18 @@ def zone_offset_label(tz: str, at: datetime | None = None) -> str:
     hours, rem = divmod(int(off.total_seconds()), 3600)
     minutes = rem // 60
     return f"UTC{sign}{hours}" + (f":{minutes:02d}" if minutes else "")
+
+
+_FIXED_RE = re.compile(r"^Etc/GMT([+-])(\d{1,2})$")
+# Fixed offsets offered in the pickers, west to east. IANA's Etc zones use the POSIX sign, the
+# reverse of everyday use: Etc/GMT+8 is eight hours *behind* UTC (UTC-8).
+FIXED_ZONES = tuple([f"Etc/GMT+{h}" for h in range(12, 0, -1)] + ["UTC"] + [f"Etc/GMT-{h}" for h in range(1, 15)])
+
+
+def zone_label(tz: str) -> str:
+    """Short display name of a zone: the city ("Los Angeles"), or "UTC-8" for a fixed offset."""
+    m = _FIXED_RE.match(tz or "")
+    if m:
+        hours = int(m.group(2))
+        return "UTC" if hours == 0 else f"UTC{'-' if m.group(1) == '+' else '+'}{hours}"
+    return (tz or "").split("/")[-1].replace("_", " ")

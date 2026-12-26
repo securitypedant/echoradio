@@ -92,8 +92,8 @@ def delay_info(meta: dict, now: datetime | None = None) -> dict:
         "aired_day": ("today" if instant.astimezone(src_tz).date() == now.astimezone(src_tz).date()
                       else "yesterday" if (now.astimezone(src_tz).date() - instant.astimezone(src_tz).date()).days == 1
                       else instant.astimezone(src_tz).strftime("%a %d %b")),
-        "source_city": meta["source_timezone"].split("/")[-1].replace("_", " "),
-        "target_city": meta["target_timezone"].split("/")[-1].replace("_", " "),
+        "source_city": delay_mod.zone_label(meta["source_timezone"]),
+        "target_city": delay_mod.zone_label(meta["target_timezone"]),
         "listener_now": now.astimezone(tgt_tz).strftime("%H:%M"),
         "source_now": now.astimezone(src_tz).strftime("%H:%M"),
         "source_offset": delay_mod.zone_offset_label(meta["source_timezone"], now),
@@ -153,7 +153,7 @@ def stream_state(meta: dict, now: datetime | None = None, stats: dict | None = N
         if oldest is None or now_ts - oldest < LIVE_LAG_SECONDS + 15:
             fill_label = "No recording yet · live station in about a minute"
     return {
-        **meta,
+        **streams.with_station(meta),
         "status": status,
         "status_text": status_text,
         "process_state": proc.get("statename", "UNKNOWN"),   # liquidsoap's (all streams share it)
@@ -271,7 +271,7 @@ def now_playing_title(meta: dict, now: datetime | None = None) -> str:
     kind = meta.get("backup_track", "birdsong")
     instant = info["source_instant"]
     playing = idx.entries_between(kind, instant - 12.0, instant + 0.01, live_shift(meta, now))
-    city = meta["source_timezone"].split("/")[-1].replace("_", " ")
+    city = info["source_city"]
     if playing and playing[-1].kind == "fill":
         if kind == "live":
             return f"Live now - recording for {info['aired_at']} {city} time"

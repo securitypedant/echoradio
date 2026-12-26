@@ -13,6 +13,7 @@ from mods.config import Config
 KEEP = 30
 NAME_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z0-9_-]{1,40}\.zip$")
 STREAM_FILES = ("metadata.json", "schedule.json", "markers.json")
+STUB_RE = re.compile(r"^[a-z0-9]{1,40}$")
 
 
 def backups_dir() -> str:
@@ -20,6 +21,7 @@ def backups_dir() -> str:
 
 
 def build_zip() -> io.BytesIO:
+    """The export / backup zip: server_config.json and each stream's STREAM_FILES."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         if os.path.exists(Config.SERVER_CONFIG_FILE):
@@ -71,18 +73,16 @@ def prune(keep: int = KEEP) -> None:
             pass
 
 
-def restore(name: str) -> list[str]:
-    """Restore server_config.json and stream definition files from a backup. Returns stream stubs."""
-    if not NAME_RE.match(name):
-        raise ValueError("bad backup name")
-    path = os.path.join(backups_dir(), name)
+def restore_zip(fileobj) -> list[str]:
+    """Write server_config.json and stream definition files from a backup or export zip (a path or
+    a file object) into the data directory. Anything else in the zip is ignored. Returns stubs."""
     data_root = os.path.abspath(Config.DATA_ROOT)
     stubs: list[str] = []
-    with zipfile.ZipFile(path) as zf:
+    with zipfile.ZipFile(fileobj) as zf:
         for member in zf.namelist():
             parts = member.split("/")
             ok = member == "server_config.json" or (
-                len(parts) == 3 and parts[0] == "streams" and re.match(r"^[a-z0-9]+$", parts[1]) and parts[2] in STREAM_FILES)
+                len(parts) == 3 and parts[0] == "streams" and STUB_RE.match(parts[1]) and parts[2] in STREAM_FILES)
             if not ok:
                 continue
             target = os.path.abspath(os.path.join(data_root, member))
@@ -94,3 +94,10 @@ def restore(name: str) -> list[str]:
             if member.startswith("streams/"):
                 stubs.append(parts[1])
     return sorted(set(stubs))
+
+
+def restore(name: str) -> list[str]:
+    """Restore server_config.json and stream definition files from a backup. Returns stream stubs."""
+    if not NAME_RE.match(name):
+        raise ValueError("bad backup name")
+    return restore_zip(os.path.join(backups_dir(), name))
